@@ -1,0 +1,168 @@
+/* 外壳：左侧编号导航 + 顶栏状态 + 内容区。 */
+.v-shell {
+  display: grid;
+  grid-template-columns: var(--v-sidebar) minmax(0, 1fr);
+  min-height: 100dvh;
+}
+
+/* ---------- 侧栏 ---------- */
+.v-side {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  display: flex;
+  height: 100dvh;
+  flex-direction: column;
+  gap: var(--v-s6);
+  padding: var(--v-s6) var(--v-s4);
+  background: var(--v-shell);
+  color: var(--v-ink-invert);
+  border-right: 1px solid var(--v-shell-line);
+}
+
+.v-brand {
+  display: flex;
+  align-items: baseline;
+  gap: var(--v-s2);
+  padding: var(--v-s1) var(--v-s2);
+  background: none;
+  border: 0;
+  color: var(--v-ink-invert);
+  text-align: left;
+}
+.v-brand strong { font-size: var(--v-t-xl); font-weight: 700; letter-spacing: -.04em; }
+.v-brand i { color: #e2603a; font-style: normal; }
+.v-brand span { color: var(--v-ink-invert-soft); font-size: var(--v-t-xs); font-weight: 700; letter-spacing: .14em; }
+
+.v-nav { display: flex; flex: 1; flex-direction: column; gap: 2px; overflow-y: auto; }
+.v-nav-item {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--v-s2);
+  padding: var(--v-s3) var(--v-s3);
+  color: var(--v-ink-invert-soft);
+  background: transparent;
+  border: 0;
+  border-radius: var(--v-r-sm);
+  font-size: var(--v-t-base);
+  font-weight: 560;
+  text-align: left;
+  transition: background var(--v-dur-fast) var(--v-ease), color var(--v-dur-fast) var(--v-ease);
+}
+.v-nav-item:hover { color: var(--v-ink-invert); background: var(--v-shell-raised); }
+.v-nav-item[aria-current="page"] { color: var(--v-ink-invert); background: var(--v-shell-raised); font-weight: 660; }
+.v-nav-item[aria-current="page"] .v-nav-index { color: #f2916d; }
+.v-nav-index { color: #9c9182; font-size: var(--v-t-xs); font-weight: 700; font-variant-numeric: tabular-nums; }
+.v-nav-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-nav-mark { width: 6px; height: 6px; border-radius: 50%; background: #e2603a; }
+
+.v-side-foot {
+  display: grid;
+  gap: var(--v-s2);
+  padding: var(--v-s4) var(--v-s3) var(--v-s2);
+  border-top: 1px solid var(--v-shell-line);
+}
+.v-side-foot strong { font-size: var(--v-t-sm); font-weight: 640; }
+.v-side-foot small { color: var(--v-ink-invert-soft); font-size: var(--v-t-xs); line-height: 1.5; }
+
+/* ---------- 顶栏 ---------- */
+.v-main { display: flex; min-width: 0; flex-direction: column; }
+
+.v-top {
+  position: sticky;
+  top: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--v-s4);
+  padding: var(--v-s3) var(--v-s7);
+  background: color-mix(in srgb, var(--v-paper) 88%, transparent);
+  border-bottom: 1px solid var(--v-line);
+  backdrop-filter: blur(12px);
+}
+.v-top-context { display: flex; min-width: 0; align-items: baseline; gap: var(--v-s3); }
+.v-top-context strong { font-size: var(--v-t-md); font-weight: 660; }
+.v-top-context span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+.v-status { display: flex; align-items: center; gap: var(--v-s2); white-space: nowrap; }
+.v-status small { color: var(--v-ink-muted); font-size: var(--v-t-xs); }
+.v-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--v-ok); box-shadow: 0 0 0 3px var(--v-ok-soft); }
+.v-dot.is-off { background: var(--v-down); box-shadow: 0 0 0 3px var(--v-danger-soft); }
+.v-dot.is-warn { background: var(--v-warn); box-shadow: 0 0 0 3px var(--v-warn-soft); }
+
+/* ---------- 内容区 ---------- */
+.v-page {
+  width: 100%;
+  max-width: var(--v-content-max);
+  margin: 0 auto;
+  padding: var(--v-s6) var(--v-s7) var(--v-s8);
+}
+
+.v-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--v-s6);
+  padding-bottom: var(--v-s5);
+  margin-bottom: var(--v-s6);
+  border-bottom: 1px solid var(--v-line);
+}
+.v-head-text { display: grid; gap: var(--v-s2); min-width: 0; }
+.v-head h1 { font-size: var(--v-t-2xl); }
+.v-head p { max-width: 60ch; color: var(--v-ink-muted); font-size: var(--v-t-base); }
+.v-head-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v-s2); }
+
+@media (max-width: 1100px) {
+  .v-page { padding-inline: var(--v-s5); }
+  .v-top { padding-inline: var(--v-s5); }
+}
+
+/* 窄屏：侧栏转为顶部横向导航条 */
+@media (max-width: 900px) {
+  .v-shell { grid-template-columns: minmax(0, 1fr); }
+  .v-side {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    height: auto;
+    gap: var(--v-s3);
+    padding: var(--v-s3) var(--v-s4) var(--v-s2);
+    border-right: 0;
+    border-bottom: 1px solid var(--v-shell-line);
+  }
+  .v-side-head { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s3); }
+  .v-nav { flex-direction: row; gap: var(--v-s2); overflow-x: auto; padding-bottom: var(--v-s1); scrollbar-width: none; }
+  .v-nav::-webkit-scrollbar { display: none; }
+  .v-nav-item {
+    flex: 0 0 auto;
+    grid-template-columns: auto minmax(0, 1fr);
+    padding: var(--v-s2) var(--v-s3);
+    white-space: nowrap;
+  }
+  .v-nav-item .v-nav-mark { display: none; }
+  .v-nav-index { display: none; }
+  .v-side-foot { display: none; }
+  .v-top { display: none; }
+  .v-page { padding: var(--v-s5) var(--v-s4) var(--v-s7); }
+  .v-head { flex-direction: column; align-items: stretch; }
+  .v-head h1 { font-size: var(--v-t-xl); }
+}
+
+/* 深色侧栏上的焦点环需要更亮，否则看不见 */
+.v-side :focus-visible { outline: 2px solid #f2916d; outline-offset: 2px; }
+
+/* 侧栏内的按钮：深色底上使用反白文字，两种主题一致 */
+.v-side .v-btn { color: var(--v-ink-invert-soft); border-color: var(--v-shell-line); background: transparent; }
+.v-side .v-btn:hover:not(:disabled) { color: var(--v-ink-invert); border-color: var(--v-ink-invert-soft); background: var(--v-shell-raised); }
+
+/* 侧栏命令入口只在顶栏隐藏的窄屏出现，避免桌面 tab 顺序重复 */
+.v-side-foot .v-btn { display: none; }
+@media (max-width: 900px) {
+  /* 手机端把实例状态压成一行，给内容让出高度 */
+  .v-side-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s2); padding: 0; border: 0; }
+  .v-side-foot small { display: none; }
+  .v-side-foot .v-btn { display: inline-flex; }
+  .v-side-foot .v-status { gap: 6px; }
+}

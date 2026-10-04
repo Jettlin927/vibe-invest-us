@@ -1,0 +1,163 @@
+/* 基础层：重置、排版基线、焦点、滚动条、通用工具类。 */
+* { box-sizing: border-box; }
+
+html { -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  min-width: 320px;
+  min-height: 100dvh;
+  color: var(--v-ink);
+  background: var(--v-paper);
+  font: var(--v-t-base) / 1.6 var(--v-font-ui);
+  font-synthesis: none;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1, h2, h3, h4 {
+  margin: 0;
+  color: var(--v-ink);
+  font-weight: 620;
+  line-height: 1.25;
+  letter-spacing: -.015em;
+}
+
+p { margin: 0; }
+ul, ol { margin: 0; padding-left: 1.35em; }
+
+a { color: var(--v-accent-strong); text-underline-offset: 3px; }
+a:hover { color: var(--v-accent); }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+
+/* 数字统一等宽，避免刷新时列宽跳动 */
+.v-num, .v-stat strong, .v-table td, .v-kpi strong { font-variant-numeric: tabular-nums; }
+
+:focus-visible {
+  outline: 2px solid var(--v-accent);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* 键盘用户跳过侧栏导航 */
+.v-skip {
+  position: absolute; left: -9999px; top: 0; z-index: 100;
+  padding: var(--v-s3) var(--v-s4);
+  color: var(--v-ink); background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-strong); border-radius: var(--v-r-sm);
+}
+.v-skip:focus { left: var(--v-s4); top: var(--v-s4); }
+
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--v-line-strong); border: 3px solid transparent; background-clip: content-box; border-radius: var(--v-r-pill); }
+::-webkit-scrollbar-thumb:hover { background: var(--v-ink-muted); background-clip: content-box; }
+
+.v-muted { color: var(--v-ink-muted); }
+.v-soft { color: var(--v-ink-soft); }
+.v-up { color: var(--v-up); }
+.v-down { color: var(--v-down); }
+.v-warn-text { color: var(--v-warn); }
+.v-right { text-align: right; }
+.v-nowrap { white-space: nowrap; }
+.v-truncate { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-row { display: flex; align-items: center; gap: var(--v-s2); }
+.v-row-between { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s4); flex-wrap: wrap; }
+.v-stack { display: grid; gap: var(--v-s4); }
+.v-sr-only {
+  position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0;
+}
+
+/* 标签化小标题：替代原来的 9px 大写字距标签 */
+.v-eyebrow {
+  margin: 0;
+  color: var(--v-ink-muted);
+  font-size: var(--v-t-xs);
+  font-weight: 680;
+  letter-spacing: .08em;
+  text-transform: uppercase;
+}
+
+/* ---------- 材质：纸纹 ---------- */
+body {
+  background-color: var(--v-paper);
+  background-image: var(--v-grain);
+}
+
+/* ---------- 入场：卡片按顺序浮起，尊重减少动态 ---------- */
+@keyframes v-rise {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.v-enter { animation: v-rise var(--v-dur-enter) var(--v-ease-out) backwards; animation-delay: calc(var(--v-i, 0) * var(--v-stagger)); }
+
+@keyframes v-fade { from { opacity: 0 } to { opacity: 1 } }
+.v-fade { animation: v-fade var(--v-dur-enter) var(--v-ease-out) backwards; animation-delay: calc(var(--v-i, 0) * var(--v-stagger)); }
+
+/* ---------- 阅读尺度：中文一行约 40 字，避免长行扫读失败 ---------- */
+.v-measure { max-width: 40em; }
+.v-clamp-2 { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.v-clamp-3 { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* 数字排版：等宽 + 光学对齐；单位降级 */
+.v-figure { font-variant-numeric: tabular-nums; letter-spacing: -.01em; }
+.v-unit { color: var(--v-ink-muted); font-size: .62em; font-weight: 560; letter-spacing: .02em; }
+
+/* 细分隔线：纸面上的界尺 */
+.v-rule { height: 1px; background: linear-gradient(90deg, var(--v-line-strong), var(--v-line-soft) 65%, transparent); border: 0; }
+
+/* ---------- 排版工艺 ---------- */
+/* 标题按平衡断行，避免最后一行只剩一个词 */
+/* 短标题平衡断行；中文长标题改用避头尾 + pretty，避免把词拆开 */
+.v-card-head h2, .v-overview-title { text-wrap: balance; }
+.v-head h1, .v-brief-headline, .v-read h2 {
+  line-break: strict;
+  text-wrap: pretty;
+  word-break: normal;
+}
+/* 中文展示级排版：比例字距 + 略紧字距，标题不再"散" */
+.v-brief-headline, .v-head h1 {
+  font-feature-settings: "palt" 1;
+}
+/* 数字统一 lining + tabular，避免不同位数对不齐 */
+.v-figure, .v-stat strong, .v-ticker strong, .v-table td, .v-brief-price .v-figure {
+  font-variant-numeric: tabular-nums lining-nums;
+  font-feature-settings: "tnum" 1, "lnum" 1;
+}
+/* 选中文档处的高亮也用品牌色 */
+::selection { background: color-mix(in srgb, var(--v-accent) 22%, transparent); }
+
+/* ---------- 滚动揭示：长页面按进入视口逐个浮现 ---------- */
+.v-reveal { opacity: 0; transform: translateY(14px); transition: opacity var(--v-dur-enter) var(--v-ease-out), transform var(--v-dur-enter) var(--v-ease-out); }
+.v-reveal.is-visible { opacity: 1; transform: none; }
+@media (prefers-reduced-motion: reduce) {
+  .v-reveal { opacity: 1; transform: none; transition: none; }
+}
+
+/* ---------- 页面转场 ---------- */
+@keyframes v-page-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+.v-page-transition { animation: v-page-in var(--v-dur) var(--v-ease-out); }
+
+/* 兜底：UA 的 small{font-size:smaller} 会把 12px 压到 10px，低于全站字号下限 */
+small { font-size: var(--v-t-sm); }
+small.v-unit, small.v-chip { font-size: var(--v-t-xs); }
+
+/* ---------- 光学字距阶梯：字号越大，字距越紧 ---------- */
+.v-head h1, .v-brief-headline { letter-spacing: -.022em; }
+.v-card-head h2, .v-section-head h2, .v-disclosure > summary h2 { letter-spacing: -.014em; }
+.v-stat strong, .v-ticker strong { letter-spacing: -.035em; }
+
+/* 展示级数字用比例字形更挺拔；表格与 KPI 仍用等宽对齐 */
+.v-brief-price .v-figure, .v-overview-count, .v-valuation strong {
+  font-variant-numeric: lining-nums proportional-nums;
+  font-feature-settings: "lnum" 1, "pnum" 1;
+}
+
+/* 中文标点挤压（渐进增强，未支持则忽略） */
+.v-read, .v-brief-trend, .rs-prose { text-spacing-trim: space-first; }
+
+/* 正文段落节奏：首行不缩进，段间距一致 */
+.v-read p + p { margin-top: .9em; }

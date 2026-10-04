@@ -1,0 +1,257 @@
+/* analysis 页面专属样式：只使用 tokens.css 中的变量，通用样式放 components.css。
+   类名前缀 an-，避免与其它页面模块冲突。 */
+
+.an-page { display: grid; gap: var(--v-s5); }
+
+/* ---------- 01 选择研究对象：主操作区，视觉权重最高 ---------- */
+.an-start {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr);
+  gap: var(--v-s6);
+  padding: var(--v-s6);
+  background: var(--v-surface-strong);
+  border-color: var(--v-line-strong);
+  box-shadow: var(--v-shadow-2);
+}
+.an-start-main { display: grid; gap: var(--v-s3); align-content: start; }
+.an-start-title { display: grid; }
+.an-start-main h2 { font-size: var(--v-t-xl); font-weight: 660; letter-spacing: -.02em; }
+.an-start-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--v-s3);
+  align-items: stretch;
+  margin-top: var(--v-s2);
+}
+.an-symbol-input {
+  width: 100%;
+  min-width: 0;
+  padding: var(--v-s3) var(--v-s4);
+  color: var(--v-ink);
+  background: var(--v-surface);
+  border: 1px solid var(--v-line-strong);
+  border-radius: var(--v-r-sm);
+  font-family: var(--v-font-mono);
+  font-size: var(--v-t-2xl);
+  font-weight: 700;
+  letter-spacing: .08em;
+  line-height: 1.2;
+  text-transform: uppercase;
+  transition: border-color var(--v-dur-fast) var(--v-ease), box-shadow var(--v-dur-fast) var(--v-ease), background var(--v-dur-fast) var(--v-ease);
+}
+.an-symbol-input::placeholder { color: var(--v-line-strong); letter-spacing: .08em; }
+.an-symbol-input:hover { border-color: var(--v-ink-muted); }
+.an-symbol-input:focus-visible {
+  outline: none;
+  background: var(--v-surface-strong);
+  border-color: var(--v-accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--v-accent) 20%, transparent);
+}
+.an-start-submit { min-height: 56px; padding-inline: var(--v-s6); font-size: var(--v-t-md); }
+.an-start-hint { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.an-recent { display: flex; align-items: center; flex-wrap: wrap; gap: var(--v-s2); }
+.an-recent > span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.an-recent .v-btn { font-family: var(--v-font-mono); letter-spacing: .04em; }
+.an-start-active {
+  display: flex;
+  align-items: center;
+  gap: var(--v-s3);
+  flex-wrap: wrap;
+  padding: var(--v-s3) var(--v-s4);
+  color: var(--v-accent-strong);
+  background: var(--v-accent-soft);
+  border-radius: var(--v-r-sm);
+  font-size: var(--v-t-sm);
+}
+.an-start-active p { flex: 1; min-width: 12ch; }
+.an-pulse {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--v-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--v-accent) 18%, transparent);
+}
+
+.an-start-side {
+  display: grid;
+  gap: var(--v-s3);
+  align-content: start;
+  padding-left: var(--v-s6);
+  border-left: 1px solid var(--v-line-soft);
+}
+.an-freeze-list { display: grid; gap: var(--v-s3); margin: 0; padding: 0; list-style: none; }
+.an-freeze-list li { display: grid; grid-template-columns: 18px minmax(0, 1fr); gap: var(--v-s3); align-items: start; }
+.an-freeze-list i {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 3px;
+  background: var(--v-ok-soft);
+  border-radius: var(--v-r-sm);
+}
+.an-freeze-list i::before { content: ""; width: 8px; height: 8px; border-radius: 2px; background: var(--v-ok); }
+.an-freeze-list strong { display: block; font-size: var(--v-t-base); font-weight: 640; }
+.an-freeze-list small { display: block; color: var(--v-ink-muted); font-size: var(--v-t-sm); line-height: 1.5; }
+.an-start-note { color: var(--v-ink-muted); font-size: var(--v-t-xs); line-height: 1.6; }
+
+/* ---------- 两行栅格 ---------- */
+.an-top { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(0, 1fr); gap: var(--v-s4); align-items: start; }
+/* 01 与 03 同列堆叠，02 占满右侧两行，消除左列空白 */
+.an-start { grid-column: 1; grid-row: 1; }
+.an-progress { grid-column: 2; grid-row: 1 / span 2; }
+.an-capability { grid-column: 1; grid-row: 2; }
+.an-bottom { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--v-s4); align-items: start; }
+
+/* ---------- 02 分析进度 ---------- */
+.an-progress { display: grid; align-content: start; }
+/* 状态胶囊固定在右上角，长描述换行而不是把胶囊挤到下一行 */
+.an-progress .v-card-head { flex-wrap: nowrap; align-items: flex-start; }
+.an-progress .v-card-head > div { min-width: 0; }
+.an-progress .v-card-head .v-card-actions { flex: none; }
+.an-steps { display: grid; margin: 0; padding: 0; list-style: none; }
+.an-step {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr) auto;
+  gap: var(--v-s3);
+  align-items: stretch;
+  padding: var(--v-s2);
+  border-radius: var(--v-r-sm);
+  transition: background var(--v-dur-fast) var(--v-ease);
+}
+.an-step.is-active { background: var(--v-accent-soft); }
+.an-step-mark { position: relative; display: grid; justify-items: center; align-content: start; padding-top: 2px; }
+.an-step-mark::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 0;
+  bottom: -3px;
+  width: 1px;
+  background: var(--v-line-soft);
+  transform: translateX(-50%);
+}
+.an-step.is-done .an-step-mark::after { background: color-mix(in srgb, var(--v-ok) 45%, var(--v-line-soft)); }
+.an-step:last-child .an-step-mark::after { display: none; }
+.an-step-mark i {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  color: var(--v-ink-muted);
+  background: var(--v-surface-sunken);
+  border-radius: 50%;
+  font-size: var(--v-t-sm);
+  font-style: normal;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.an-step.is-done .an-step-mark i { color: var(--v-ok); background: var(--v-ok-soft); }
+.an-step.is-active .an-step-mark i {
+  color: var(--v-ink-invert);
+  background: var(--v-accent);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--v-accent) 16%, transparent);
+}
+.an-step.is-failed .an-step-mark i { color: var(--v-danger); background: var(--v-danger-soft); }
+.an-step-text { display: grid; gap: 1px; align-content: start; padding-top: 3px; }
+.an-step-text strong { font-size: var(--v-t-base); font-weight: 640; }
+.an-step.is-waiting .an-step-text strong { color: var(--v-ink-muted); font-weight: 560; }
+.an-step-text small { color: var(--v-ink-muted); font-size: var(--v-t-xs); line-height: 1.5; }
+.an-step-state { align-self: start; padding-top: 4px; color: var(--v-ink-muted); font-size: var(--v-t-sm); white-space: nowrap; }
+.an-step.is-done .an-step-state { color: var(--v-ok); }
+.an-step.is-active .an-step-state { color: var(--v-accent-strong); font-weight: 640; }
+.an-step.is-failed .an-step-state { color: var(--v-danger); font-weight: 640; }
+
+/* 状态胶囊（进度与历史共用） */
+.an-state-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px var(--v-s3);
+  color: var(--v-ink-soft);
+  background: var(--v-surface-sunken);
+  border-radius: var(--v-r-pill);
+  font-size: var(--v-t-sm);
+  font-weight: 640;
+  white-space: nowrap;
+}
+.an-state-chip.is-done { color: var(--v-ok); background: var(--v-ok-soft); }
+.an-state-chip.is-live { color: var(--v-accent-strong); background: var(--v-accent-soft); }
+.an-state-chip.is-failed { color: var(--v-danger); background: var(--v-danger-soft); }
+
+/* ---------- 03 本次所需能力 ---------- */
+.an-capability { display: grid; align-content: start; }
+.an-capability-rows { display: grid; }
+.an-callout {
+  padding: var(--v-s3) var(--v-s4);
+  margin-top: var(--v-s4);
+  color: var(--v-ink-soft);
+  background: var(--v-surface-sunken);
+  border-left: 3px solid var(--v-line-strong);
+  border-radius: var(--v-r-sm);
+  font-size: var(--v-t-sm);
+}
+
+/* ---------- 04 分析历史 ---------- */
+.an-history { display: grid; align-content: start; }
+.an-history-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--v-line-soft); }
+.an-history-list li { border-bottom: 1px solid var(--v-line-soft); }
+.an-history-list li:last-child { border-bottom: 0; }
+.an-history-row {
+  display: grid;
+  grid-template-columns: 68px minmax(0, 1fr) auto 20px;
+  gap: var(--v-s4);
+  align-items: center;
+  width: 100%;
+  padding: var(--v-s3) var(--v-s2);
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: var(--v-r-sm);
+  text-align: left;
+  transition: background var(--v-dur-fast) var(--v-ease);
+}
+.an-history-row:hover { background: var(--v-surface-hover); }
+.an-history-symbol { font-size: var(--v-t-md); font-weight: 700; letter-spacing: .02em; }
+.an-history-text { display: grid; gap: 2px; min-width: 0; }
+.an-history-text strong { font-size: var(--v-t-base); font-weight: 600; }
+.an-history-text small { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.an-history-meta { display: grid; justify-items: end; gap: var(--v-s1); }
+.an-history-meta small { color: var(--v-ink-muted); font-size: var(--v-t-sm); white-space: nowrap; }
+.an-history-arrow {
+  color: var(--v-ink-muted);
+  font-size: var(--v-t-md);
+  font-style: normal;
+  transition: color var(--v-dur-fast) var(--v-ease), transform var(--v-dur-fast) var(--v-ease);
+}
+.an-history-row:hover .an-history-arrow { color: var(--v-accent); transform: translateX(2px); }
+
+/* ---------- 响应式 ---------- */
+@media (max-width: 1180px) {
+  .an-top, .an-bottom { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .an-start { grid-template-columns: minmax(0, 1fr); gap: var(--v-s5); padding: var(--v-s5); }
+  .an-start-side { padding-top: var(--v-s4); padding-left: 0; border-top: 1px solid var(--v-line-soft); border-left: 0; }
+}
+@media (max-width: 620px) {
+  .an-start-main h2 { font-size: var(--v-t-lg); }
+  .an-start-form { grid-template-columns: minmax(0, 1fr); }
+  .an-symbol-input { font-size: var(--v-t-xl); }
+  .an-start-submit { min-height: 48px; }
+  .an-history-row { grid-template-columns: 52px minmax(0, 1fr) 18px; row-gap: var(--v-s2); }
+  .an-history-symbol { grid-row: 1 / span 2; align-self: start; }
+  .an-history-text { grid-column: 2; grid-row: 1; }
+  .an-history-text strong {
+    display: -webkit-box;
+    overflow: hidden;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .an-history-meta { grid-column: 2; grid-row: 2; grid-auto-flow: column; justify-content: start; align-items: center; gap: var(--v-s2); }
+  .an-history-arrow { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
+}

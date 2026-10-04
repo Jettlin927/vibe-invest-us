@@ -489,16 +489,17 @@ test('自由研究对话在最终回答前持续展示文本增量', async (t) =
   stream!.emit('text_delta', { type: 'text_delta', text: '回答' }, 3)
   await waitFor(() => assert.match(
     view.getByRole('log', { name: '研究对话内容' }).textContent ?? '',
-    /你给我实时回答.*AI实时回答/,
+    // 助手标签由「AI」改为品牌语气「vibe」
+    /你给我实时回答.*vibe实时回答/,
   ))
   assert.equal(view.getByRole('log', { name: '研究对话内容' }).querySelectorAll('.user').length, 1)
   stream!.emit('artifact_completed', { type: 'artifact_completed', kind: 'research_report' }, 4)
   stream!.emit('chat_completed', { type: 'chat_completed', text: '最终回答' }, 5)
   await waitFor(() => {
     const assistants = [...view.getByRole('log', { name: '研究对话内容' })
-      .querySelectorAll('.assistant')].map((item) => item.textContent)
+      .querySelectorAll('.assistant .conv-bubble')].map((item) => item.textContent)
     assert.deepEqual(assistants, [
-      'AI最终回答', 'AI研究报告 Artifact 已保存，可在研究记录中继续查看。',
+      '最终回答', '研究报告 Artifact 已保存，可在研究记录中继续查看。',
     ])
   })
 })
@@ -2539,7 +2540,9 @@ test('研究报告把结构化事实翻译成人话且不渲染原始事件流',
   assert.ok(within(appendix).getByText('毛利率 · 33.3% · FY2026'))
   assert.doesNotMatch(appendix.textContent ?? '', /结构化事实/)
   await user.click(within(appendix).getAllByRole('button', { name: '返回判断 1' })[0])
-  assert.equal(document.activeElement?.textContent, '依据 1')
+  // 依据引用改为上标式引用标（可见文本是编号，语义在 aria-label）
+  assert.equal(document.activeElement?.getAttribute('aria-label'), '查看依据 1：技术指标')
+  assert.equal(document.activeElement?.textContent, '1')
   await user.click(view.getByRole('button', { name: '查看依据 1：技术指标' }))
   assert.equal(document.activeElement?.id, appendix.querySelector('li')?.id)
   await view.findAllByText('MA5 US$219.44 · MA20 US$207.80 · RSI 54.26')

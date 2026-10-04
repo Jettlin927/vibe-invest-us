@@ -1,0 +1,202 @@
+/* 概览页 = 今日研判：左侧研判正文（带编号依据轨），右侧行情仪器，下方数据条与档案。 */
+
+.v-brief {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  gap: var(--v-s5);
+  align-items: stretch;
+}
+
+/* 签名元素：研判正文左侧的「依据轨」——一条细脊线串起编号依据 */
+.v-brief-lead {
+  position: relative;
+  padding: var(--v-s6) var(--v-s6) var(--v-s5) var(--v-s7);
+  background: linear-gradient(180deg, var(--v-surface-strong), var(--v-surface) 55%);
+  border: 1px solid var(--v-line);
+  border-left: 2px solid var(--v-accent);
+  border-radius: var(--v-r-md);
+  box-shadow: var(--v-shadow-1), inset 0 1px 0 var(--v-hairline);
+}
+.v-brief-meta { display: flex; align-items: center; gap: var(--v-s3); flex-wrap: wrap; }
+.v-brief-symbol { font-size: var(--v-t-lg); font-weight: 720; letter-spacing: .02em; }
+.v-brief-headline {
+  margin-top: var(--v-s4);
+  font-family: var(--v-font-read);
+  font-size: var(--v-t-display);
+  font-weight: 600;
+  line-height: 1.24;
+  letter-spacing: -.012em;
+}
+.v-brief-trend { margin-top: var(--v-s4); color: var(--v-ink-soft); font-size: var(--v-t-lg); line-height: 1.85; }
+.v-brief-evidence { display: grid; gap: var(--v-s3); margin: var(--v-s5) 0 0; padding: 0; list-style: none; }
+.v-brief-evidence li {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: var(--v-s3);
+  color: var(--v-ink-soft);
+  font-size: var(--v-t-base);
+  line-height: 1.72;
+}
+.v-brief-index {
+  padding-top: 2px;
+  color: var(--v-accent);
+  font-size: var(--v-t-xs);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  border-top: 1px solid color-mix(in srgb, var(--v-accent) 45%, transparent);
+}
+.v-brief-actions { display: flex; gap: var(--v-s2); flex-wrap: wrap; margin-top: var(--v-s6); }
+
+/* 行情仪器：数字当主角，图表是证据 */
+.v-brief-instrument { display: grid; gap: var(--v-s3); align-content: start; }
+.v-brief-price { display: flex; align-items: baseline; gap: 4px; }
+.v-brief-price .v-unit { font-size: var(--v-t-lg); }
+.v-brief-price .v-figure { font-size: var(--v-t-mega); font-weight: 660; line-height: 1; letter-spacing: -.035em; }
+
+/* 数据条：一条横向界尺，而不是四张等高卡片 */
+.v-ticker {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  margin: var(--v-s5) 0;
+  padding: var(--v-s4) 0;
+  border-top: 1px solid var(--v-line);
+  border-bottom: 1px solid var(--v-line);
+}
+.v-ticker > div { display: grid; gap: 2px; padding: 0 var(--v-s5); border-right: 1px solid var(--v-line-soft); }
+.v-ticker > div:first-child { padding-left: 0; }
+.v-ticker > div:last-child { border-right: 0; padding-right: 0; }
+.v-ticker span { color: var(--v-ink-muted); font-size: var(--v-t-xs); font-weight: 660; letter-spacing: .08em; text-transform: uppercase; }
+.v-ticker strong { font-size: var(--v-t-xl); font-weight: 660; }
+.v-ticker small { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* 档案列表：编号 + 标的一行扫读 */
+.v-overview { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: var(--v-s5); align-items: start; }
+.v-archive > button { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.v-archive-index { color: var(--v-ink-muted); font-size: var(--v-t-sm); font-weight: 700; }
+.v-list-main { display: grid; gap: 3px; min-width: 0; }
+.v-list-main strong { font-size: var(--v-t-md); letter-spacing: .01em; }
+.v-list-main span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-list-meta { display: grid; justify-items: end; gap: 4px; }
+.v-overview-count { font-size: var(--v-t-3xl); font-weight: 660; letter-spacing: -.03em; }
+.v-overview-hint { font-size: var(--v-t-sm); }
+
+@media (max-width: 1120px) {
+  .v-brief, .v-overview { grid-template-columns: minmax(0, 1fr); }
+  .v-ticker { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--v-s4); }
+  .v-ticker > div { padding: 0; border-right: 0; }
+}
+@media (max-width: 760px) {
+  .v-brief-lead { padding: var(--v-s5); }
+  .v-brief-headline { font-size: var(--v-t-title); }
+  .v-brief-trend { font-size: var(--v-t-md); }
+  .v-brief-price .v-figure { font-size: var(--v-t-3xl); }
+}
+
+/* 行情卡底部：观测时间与来源，避免等高拉伸留下空白 */
+.v-brief-source { display: grid; gap: var(--v-s2); margin: var(--v-s4) 0 0; padding-top: var(--v-s3); border-top: 1px solid var(--v-line-soft); }
+.v-brief-source > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--v-s3); }
+.v-brief-source dt { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-brief-source dd { margin: 0; color: var(--v-ink-soft); font-size: var(--v-t-sm); font-variant-numeric: tabular-nums; }
+
+/* 图表图例：把注释层解释清楚，而不是让用户猜符号 */
+.v-chart-legend { display: flex; flex-wrap: wrap; gap: var(--v-s2) var(--v-s4); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.v-chart-legend i { width: 7px; height: 7px; border-radius: 2px; background: var(--v-ink-muted); }
+.v-chart-legend i.v-mark-event { background: var(--v-accent); transform: rotate(45deg); }
+.v-chart-legend i.v-mark-news { border-radius: 50%; opacity: .6; }
+.v-chart-legend i.v-mark-band { width: 14px; height: 8px; border-radius: 2px; background: color-mix(in srgb, var(--v-viz-4) 18%, transparent); border: 1px dashed color-mix(in srgb, var(--v-viz-4) 55%, transparent); }
+
+/* ---------- 概览：一行摘要 + 研究档案时间轨 ---------- */
+.v-brief-strip { margin: var(--v-s5) 0; padding: var(--v-s4) 0 var(--v-s5); border-top: 1px solid var(--v-line); border-bottom: 1px solid var(--v-line); }
+.v-brief-stats { display: flex; flex-wrap: wrap; gap: var(--v-s3) var(--v-s6); color: var(--v-ink-muted); font-size: var(--v-t-base); }
+.v-brief-stats > span { display: inline-flex; align-items: baseline; gap: 4px; white-space: nowrap; }
+.v-brief-stats strong { color: var(--v-ink); font-weight: 660; font-size: var(--v-t-md); }
+
+/* 时间轨：轨道两侧留出内边距，首尾刻度不再被容器裁掉 */
+.v-timeline { margin-top: var(--v-s5); }
+.v-timeline-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--v-s4); flex-wrap: wrap; }
+.v-timeline-head .v-muted { font-size: var(--v-t-sm); font-variant-numeric: tabular-nums; }
+.v-timeline-rail {
+  position: relative;
+  height: calc(46px + var(--v-rows, 1) * 16px);
+  margin: var(--v-s4) 34px 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--v-line);
+}
+.v-timeline-rail li { position: absolute; top: 0; transform: translateX(-50%); }
+.v-timeline-tick { display: grid; justify-items: center; gap: 0; padding: 0; background: none; border: 0; }
+.v-timeline-dot {
+  width: 9px; height: 9px; margin-top: -5px;
+  background: var(--v-ink-muted);
+  border: 2px solid var(--v-paper);
+  border-radius: 50%;
+  transition: transform var(--v-dur-fast) var(--v-ease), background var(--v-dur-fast) var(--v-ease);
+}
+.v-timeline-tick.is-done .v-timeline-dot { background: var(--v-ok); }
+.v-timeline-tick.is-failed .v-timeline-dot { background: var(--v-danger); }
+.v-timeline-tick:hover .v-timeline-dot { transform: scale(1.35); }
+.v-timeline-label {
+  margin-top: calc(6px + var(--v-row, 0) * 16px);
+  color: var(--v-ink-muted);
+  font-size: var(--v-t-xs);
+  font-weight: 660;
+  letter-spacing: .02em;
+  white-space: nowrap;
+}
+.v-timeline-rail li.is-active .v-timeline-dot {
+  background: var(--v-accent);
+  transform: scale(1.5);
+  box-shadow: 0 0 0 4px color-mix(in srgb, var(--v-accent) 18%, transparent);
+}
+.v-timeline-rail li.is-active .v-timeline-label { color: var(--v-accent-strong); }
+.v-timeline-rail li.is-active::after {
+  content: ""; position: absolute; left: 50%; top: 0; width: 1px;
+  height: calc(28px + var(--v-rows, 1) * 16px);
+  background: linear-gradient(180deg, color-mix(in srgb, var(--v-accent) 45%, transparent), transparent);
+}
+
+@media (max-width: 760px) {
+  .v-timeline-rail { margin-inline: 16px; }
+}
+
+/* 时间轨预览卡：悬停或键盘聚焦时出现，替代原生 title */
+.v-timeline-tick { position: relative; }
+.v-timeline-preview {
+  position: absolute;
+  bottom: calc(100% + 10px);
+  left: 50%;
+  z-index: 5;
+  display: grid;
+  gap: 2px;
+  width: max-content;
+  max-width: 260px;
+  padding: var(--v-s3);
+  color: var(--v-ink);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-strong);
+  border-radius: var(--v-r-sm);
+  box-shadow: var(--v-shadow-2);
+  opacity: 0;
+  transform: translate(-50%, 4px);
+  pointer-events: none;
+  transition: opacity var(--v-dur-fast) var(--v-ease), transform var(--v-dur-fast) var(--v-ease-out);
+}
+.v-timeline-preview strong { font-size: var(--v-t-base); }
+.v-timeline-preview span { color: var(--v-ink-soft); font-size: var(--v-t-sm); line-height: 1.5; }
+.v-timeline-preview small { color: var(--v-ink-muted); font-size: var(--v-t-xs); }
+.v-timeline-tick:hover .v-timeline-preview,
+.v-timeline-tick:focus-visible .v-timeline-preview { opacity: 1; transform: translate(-50%, 0); }
+/* 首尾刻度的预览卡不越出容器 */
+.v-timeline-rail li:first-child .v-timeline-preview { left: 0; transform: translate(0, 4px); }
+.v-timeline-rail li:first-child .v-timeline-tick:hover .v-timeline-preview,
+.v-timeline-rail li:first-child .v-timeline-tick:focus-visible .v-timeline-preview { transform: translate(0, 0); }
+.v-timeline-rail li:last-child .v-timeline-preview { left: auto; right: 0; transform: translate(0, 4px); }
+.v-timeline-rail li:last-child .v-timeline-tick:hover .v-timeline-preview,
+.v-timeline-rail li:last-child .v-timeline-tick:focus-visible .v-timeline-preview { transform: translate(0, 0); }
+
+/* 预览态：研判面板随刻度切换时的轻微过渡，以及刻度上的预览光标提示 */
+.v-brief-lead { transition: box-shadow var(--v-dur) var(--v-ease); }
+.v-brief-meta .v-chip.is-accent { animation: v-fade var(--v-dur) var(--v-ease-out); }
+.v-timeline-tick { cursor: pointer; }
+.v-timeline-tick:focus-visible { outline: 2px solid var(--v-accent); outline-offset: 3px; border-radius: var(--v-r-sm); }

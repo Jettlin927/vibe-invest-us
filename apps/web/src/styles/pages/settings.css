@@ -1,0 +1,75 @@
+/* settings 页面专属样式：只使用 tokens.css 中的变量，通用样式放 components.css。 */
+.v-settings { display: grid; gap: var(--v-s5); }
+
+.v-set-section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--v-s4);
+  margin-bottom: var(--v-s4);
+}
+.v-set-section-head h2 { font-size: var(--v-t-lg); font-weight: 640; }
+.v-set-section-head p { max-width: 70ch; margin-top: var(--v-s1); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* ---------- 能力自检卡片 ---------- */
+.v-set-cap-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.v-set-cap { display: flex; flex-direction: column; }
+.v-set-cap-state { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* ---------- Runtime 设置 ---------- */
+.v-set-runtime > .v-banner { margin-bottom: var(--v-s4); }
+.v-set-form { display: grid; gap: var(--v-s5); }
+.v-set-group { display: grid; gap: var(--v-s1); padding: 0; margin: 0; border: 0; }
+.v-set-group legend {
+  padding: 0 0 var(--v-s1);
+  color: var(--v-ink);
+  font-size: var(--v-t-md);
+  font-weight: 660;
+}
+.v-set-group-note { margin-bottom: var(--v-s3); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-set-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--v-s4); align-items: start; }
+.v-set-field { display: grid; gap: var(--v-s1); }
+.v-field .v-input { min-height: 40px; }
+.v-set-field-hint { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s2); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-set-field-hint > span { min-width: 0; }
+.v-set-restore { flex: none; }
+.v-set-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--v-s2) var(--v-s3);
+  padding-top: var(--v-s4);
+  border-top: 1px solid var(--v-line-soft);
+}
+.v-set-form-actions .v-btn { min-height: 40px; padding-inline: var(--v-s5); }
+.v-set-form-actions small { flex: 1 1 240px; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* ---------- 冻结值 ---------- */
+.v-frozen-list { display: grid; gap: var(--v-s2); padding: 0; margin: 0; list-style: none; }
+.v-frozen-list li {
+  padding: var(--v-s3) var(--v-s4);
+  background: var(--v-surface-sunken);
+  border-left: 3px solid var(--v-ink-muted);
+  border-radius: var(--v-r-sm);
+}
+.v-frozen-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--v-s3); flex-wrap: wrap; }
+.v-frozen-head strong { font-size: var(--v-t-md); font-weight: 660; overflow-wrap: anywhere; }
+.v-frozen-head small { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-frozen-list p { margin-top: var(--v-s1); color: var(--v-ink-soft); font-size: var(--v-t-sm); overflow-wrap: anywhere; }
+
+/* ---------- 窄屏：表单不横向溢出 ---------- */
+@media (max-width: 1180px) {
+  .v-set-cap-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .v-set-capabilities { min-width: 0; }
+  .v-set-cap-grid { grid-template-columns: minmax(0, 1fr); }
+  .v-set-section-head { align-items: flex-start; flex-direction: column; }
+  .v-set-fields { grid-template-columns: minmax(0, 1fr); }
+  .v-set-form-actions .v-btn { width: 100%; }
+  .v-set-form-actions small { flex-basis: auto; }
+  .v-set-group legend { font-size: var(--v-t-base); }
+}
+
+/* 页面说明：与其它页面保持同一行高，避免窄屏扫读时行距不均 */
+.v-settings .v-head p { line-height: 1.65; }

@@ -1,0 +1,58 @@
+/* 打印/导出：研究报告要能直接打成纸面文档（浏览器打印为 PDF 也走这里）。 */
+@media print {
+  /* 深色主题也必须打成纸面：覆盖所有主题作用域，而不是只覆盖 :root */
+  :root, :root[data-theme="dark"], :root[data-theme="light"] {
+    --v-paper: #fff;
+    --v-surface: #fff;
+    --v-surface-strong: #fff;
+    --v-surface-sunken: #f4f2ee;
+    --v-surface-hover: #fff;
+    --v-ink: #111;
+    --v-ink-soft: #333;
+    --v-ink-muted: #555;
+    --v-line: #ddd;
+    --v-line-soft: #e8e8e8;
+    --v-line-strong: #bbb;
+    --v-accent-strong: #8a3416;
+    --v-accent-soft: #f6ece7;
+    --v-hairline: transparent;
+    --v-warn-soft: #fdf5e6;
+    --v-warn: #7a5410;
+    --v-danger-soft: #fdeeea;
+    --v-danger: #8f3324;
+    --v-ok-soft: #eef5ee;
+    --v-ok: #2c6a3f;
+    --v-accent-fill: #8a3416;
+  }
+  /* 打印时判定章改为描边，避免大色块吃墨 */
+  .v-verdict { background: none !important; color: var(--v-accent-strong) !important; border: 1.5pt solid var(--v-accent-strong); }
+  .v-banner { border-width: 0 0 0 3pt !important; }
+
+  html, body { background: #fff !important; background-image: none !important; color: #111; }
+  .v-side, .v-top, .v-skip, .v-palette, .v-dialog,
+  .rs-index, .rs-index-list, .rs-rail, .rs-tabs, .v-tabs, .rs-actions-row, .rs-follow-up,
+  .v-btn, .v-chip, .v-palette-trigger { display: none !important; }
+
+  .v-shell { display: block; }
+  .v-page { max-width: none; padding: 0; }
+  .v-head-actions, .v-top-actions { display: none !important; }
+  .v-head { margin-bottom: 12pt; }
+  .v-head { border-bottom: 1px solid #ccc; }
+  .v-head h1 { font-size: 22pt; }
+
+  /* 报告正文：单栏、可断页但不拆块 */
+  .rs-layout, .rs-main { display: block !important; }
+  .rs-block, .rs-judgment, .rs-scenario, .v-card, .v-section {
+    break-inside: avoid;
+    box-shadow: none !important;
+    border-color: #ddd !important;
+    background: #fff !important;
+  }
+  .v-read, .rs-prose { max-width: none; font-size: 11.5pt; line-height: 1.6; }
+  .rs-cite { border: 0; background: none; color: #444; }
+  .rs-limits li > span:last-child { max-width: none; }
+
+  /* 链接补出可读地址，便于纸质核对来源 */
+  .v-read a[href^="http"]::after { content: " (" attr(href) ")"; color: #666; font-size: 9pt; }
+  h1, h2, h3 { break-after: avoid; }
+}

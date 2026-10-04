@@ -5,7 +5,7 @@ import React from 'react'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 
-import { TrackingPage } from './tracking-page.js'
+import { TrackingPage } from './pages/tracking.js'
 
 function setupDom() {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' })

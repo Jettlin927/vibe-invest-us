@@ -1,0 +1,154 @@
+/* tracking 页面专属样式：只使用 tokens.css 中的变量，通用样式放 components.css。 */
+.v-tracking { display: grid; gap: var(--v-s5); }
+.v-tracking > .v-stats { margin: 0; }
+
+/* ---------- 数据缺口详情 ---------- */
+.v-tracking-gaps {
+  display: grid;
+  gap: var(--v-s3);
+  padding: var(--v-s4) var(--v-s5);
+  background: var(--v-surface);
+  border: 1px solid var(--v-line);
+  border-radius: var(--v-r-md);
+  box-shadow: var(--v-shadow-1);
+}
+.v-tracking-gap-note { color: var(--v-ink-soft); font-size: var(--v-t-base); }
+.v-gap-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--v-s2); padding: 0; margin: 0; list-style: none; }
+.v-gap-list li {
+  padding: var(--v-s3) var(--v-s4);
+  background: var(--v-surface-sunken);
+  border-left: 3px solid var(--v-warn);
+  border-radius: var(--v-r-sm);
+}
+.v-gap-list li > div { display: flex; align-items: center; gap: var(--v-s2); }
+.v-gap-list strong { font-size: var(--v-t-md); font-weight: 660; }
+.v-gap-list p { margin-top: var(--v-s1); color: var(--v-ink-soft); font-size: var(--v-t-sm); overflow-wrap: anywhere; }
+
+/* ---------- 双栏：自选清单 / 变化动态 ---------- */
+.v-split { display: grid; grid-template-columns: minmax(320px, .78fr) minmax(0, 1.42fr); gap: var(--v-s5); align-items: start; }
+.v-panel { min-width: 0; }
+
+/* 自选清单 */
+.v-watch-add { display: grid; grid-template-columns: minmax(0, .68fr) minmax(0, 1fr); gap: var(--v-s3); padding-bottom: var(--v-s4); border-bottom: 1px solid var(--v-line-soft); }
+.v-watch-add > button { grid-column: 1 / -1; min-height: 40px; }
+.v-watch-list { display: grid; gap: var(--v-s2); padding: var(--v-s4) 0 0; margin: 0; list-style: none; }
+.v-watch-row {
+  padding: var(--v-s3) var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-soft);
+  border-radius: var(--v-r-sm);
+  transition: border-color var(--v-dur-fast) var(--v-ease), background var(--v-dur-fast) var(--v-ease);
+}
+.v-watch-row:hover { background: var(--v-surface-hover); border-color: var(--v-line-strong); }
+.v-watch-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s3); }
+.v-watch-row-head strong { font-size: var(--v-t-lg); font-weight: 680; letter-spacing: -.01em; }
+.v-watch-tags { display: flex; gap: var(--v-s1); }
+.v-watch-note { margin: var(--v-s1) 0 var(--v-s2); color: var(--v-ink-soft); font-size: var(--v-t-base); overflow-wrap: anywhere; }
+.v-watch-row .v-btn { width: 100%; }
+
+/* 变化动态 */
+.v-feed-body { display: grid; gap: var(--v-s3); }
+.v-event {
+  display: grid;
+  gap: var(--v-s2);
+  padding: var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line);
+  border-left: 3px solid var(--v-info);
+  border-radius: var(--v-r-sm);
+}
+.v-event.is-warning { border-left-color: var(--v-warn); background: color-mix(in srgb, var(--v-warn-soft) 34%, var(--v-surface-strong)); }
+.v-event.is-critical { border-left-color: var(--v-danger); background: color-mix(in srgb, var(--v-danger-soft) 30%, var(--v-surface-strong)); }
+.v-event-head { display: flex; align-items: center; flex-wrap: wrap; gap: var(--v-s2); }
+.v-event-symbol { font-size: var(--v-t-md); font-weight: 700; letter-spacing: .01em; }
+.v-event-head time { margin-left: auto; color: var(--v-ink-muted); font-size: var(--v-t-sm); font-variant-numeric: tabular-nums; }
+.v-event-body h3 { font-size: var(--v-t-md); font-weight: 660; }
+.v-event-body p { margin-top: var(--v-s1); color: var(--v-ink-soft); font-size: var(--v-t-base); overflow-wrap: anywhere; }
+.v-event-rel { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-event > .v-btn { justify-self: start; }
+.v-event-detail {
+  display: grid;
+  gap: var(--v-s3);
+  margin-top: var(--v-s1);
+  padding: var(--v-s4);
+  background: var(--v-surface-sunken);
+  border-radius: var(--v-r-sm);
+}
+.v-event-detail > p { color: var(--v-ink-soft); font-size: var(--v-t-base); }
+.v-event-detail dl { display: grid; gap: var(--v-s2); margin: 0; }
+.v-event-detail dl > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--v-s3); }
+.v-event-detail dt { flex: none; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-event-detail dd { margin: 0; font-size: var(--v-t-base); text-align: right; }
+.v-event-evidence { color: var(--v-ink-muted); font-size: var(--v-t-sm); overflow-wrap: anywhere; }
+.v-event-actions { display: flex; flex-wrap: wrap; gap: var(--v-s2); }
+.v-event-actions .v-btn { min-height: 38px; }
+.v-event-hint { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 1180px) {
+  .v-split { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .v-watch-add { grid-template-columns: minmax(0, 1fr); }
+  .v-watch-add > button { grid-column: auto; }
+  .v-event-head time { margin-left: 0; width: 100%; }
+  .v-event-actions .v-btn { flex: 1 1 100%; }
+  .v-watch-row .v-btn { width: 100%; }
+}
+
+.v-tracking .v-head p { line-height: 1.65; }
+
+/* ---------- 变化动态：时间轴（与概览时间轨、研究依据轨同一套语法） ---------- */
+.v-rail-list { position: relative; display: grid; gap: var(--v-s4); margin: 0; padding: 0 0 0 22px; list-style: none; }
+.v-rail-list::before {
+  content: "";
+  position: absolute;
+  left: 5px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: linear-gradient(180deg, var(--v-line), var(--v-line-soft) 70%, transparent);
+}
+.v-rail-list > li { position: relative; display: grid; grid-template-columns: 1fr; gap: var(--v-s2); }
+.v-rail-node {
+  position: absolute;
+  left: -22px;
+  top: 8px;
+  width: 7px;
+  height: 7px;
+  margin-left: 2px;
+  background: var(--v-ink-muted);
+  border: 2px solid var(--v-paper);
+  border-radius: 50%;
+}
+.v-rail-node.is-critical { background: var(--v-danger); box-shadow: 0 0 0 3px color-mix(in srgb, var(--v-danger) 16%, transparent); }
+.v-rail-node.is-warning { background: var(--v-warn); }
+.v-rail-node.is-info { background: var(--v-ink-muted); }
+.v-rail-time {
+  color: var(--v-ink-muted);
+  font-size: var(--v-t-xs);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .02em;
+}
+.v-event { padding: var(--v-s4); }
+
+/* ---------- 事件卡：元信息与研究页同款紧凑表 ---------- */
+.v-event-meta { display: grid; gap: var(--v-s1); margin: var(--v-s3) 0 0; padding: var(--v-s3) 0; border-top: 1px solid var(--v-line-soft); border-bottom: 1px solid var(--v-line-soft); }
+.v-event-meta > div { display: flex; align-items: baseline; justify-content: space-between; gap: var(--v-s3); }
+.v-event-meta dt { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-event-meta dd { margin: 0; color: var(--v-ink-soft); font-size: var(--v-t-sm); font-variant-numeric: tabular-nums; }
+
+/* 证据行：引用标 + 来源 + 打开来源 */
+.v-event-evidence { display: flex; flex-wrap: wrap; align-items: center; gap: var(--v-s2); margin: var(--v-s3) 0 0; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-event-evidence::before {
+  content: "来源";
+  padding: 1px 6px;
+  color: var(--v-ink-muted);
+  background: var(--v-surface-sunken);
+  border: 1px solid var(--v-line);
+  border-radius: var(--v-r-sm);
+  font-size: var(--v-t-xs);
+  font-weight: 650;
+  letter-spacing: .04em;
+}
+.v-event-evidence a { color: var(--v-accent-strong); text-decoration: underline; text-underline-offset: 3px; }

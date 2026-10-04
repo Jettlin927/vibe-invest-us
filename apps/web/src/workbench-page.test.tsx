@@ -4,7 +4,7 @@ import { JSDOM } from 'jsdom'
 import React from 'react'
 import { cleanup, render, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { WorkbenchPage } from './workbench-page.js'
+import { WorkbenchPage } from './pages/workbench.js'
 
 test.afterEach(cleanup)
 test('工作台保存组件配置、按标的展示当前数据并恢复历史版本', async () => {

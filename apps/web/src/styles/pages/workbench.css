@@ -1,0 +1,127 @@
+/* workbench 页面专属样式：只使用 tokens.css 中的变量，通用样式放 components.css。 */
+.v-workbench { display: grid; gap: var(--v-s5); }
+
+/* ---------- 页面索引 ---------- */
+.v-wb-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: var(--v-s3); }
+.v-wb-card {
+  display: grid;
+  gap: var(--v-s3);
+  padding: var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-soft);
+  border-radius: var(--v-r-sm);
+  transition: border-color var(--v-dur-fast) var(--v-ease), transform var(--v-dur-fast) var(--v-ease);
+}
+.v-wb-card:hover { border-color: var(--v-line-strong); transform: translateY(-1px); }
+.v-wb-card-open { display: grid; gap: var(--v-s1); padding: 0; text-align: left; background: none; border: 0; }
+.v-wb-card-open strong { font-size: var(--v-t-lg); font-weight: 660; }
+.v-wb-card-open span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-card footer { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s2); }
+.v-wb-card footer small { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-empty-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: var(--v-s2); margin-top: var(--v-s2); }
+
+/* ---------- 编辑器 ---------- */
+.v-wb-form { display: grid; gap: var(--v-s5); }
+.v-wb-blocks { display: grid; gap: var(--v-s3); }
+.v-wb-block { padding: var(--v-s4); background: var(--v-surface-strong); border: 1px solid var(--v-line-soft); border-radius: var(--v-r-sm); }
+.v-wb-block > header { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s3); margin-bottom: var(--v-s3); }
+.v-wb-block > header h3 { font-size: var(--v-t-md); font-weight: 660; }
+.v-wb-block-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--v-s3); }
+.v-wb-field { display: grid; gap: var(--v-s1); align-content: start; }
+.v-wb-hint { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-form-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--v-s2); padding-top: var(--v-s4); border-top: 1px solid var(--v-line-soft); }
+.v-wb-form-actions small { margin-left: auto; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+/* ---------- 已保存页面的元信息 ---------- */
+.v-wb-meta { display: flex; flex-wrap: wrap; gap: var(--v-s2) var(--v-s5); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-meta span { display: inline-flex; align-items: center; gap: var(--v-s2); }
+.v-wb-meta span + span::before { content: ""; width: 4px; height: 4px; border-radius: 50%; background: var(--v-line-strong); }
+
+/* ---------- 组件卡片与数据行 ---------- */
+.v-wb-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: var(--v-s4); align-items: start; }
+.v-wb-block-card { min-width: 0; }
+.v-wb-rows { display: grid; gap: var(--v-s2); padding: 0; margin: 0; list-style: none; }
+.v-wb-row {
+  display: grid;
+  gap: var(--v-s1);
+  padding: var(--v-s3) var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-soft);
+  border-radius: var(--v-r-sm);
+}
+.v-wb-row-head { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s2); }
+.v-wb-row-head strong { font-size: var(--v-t-md); font-weight: 680; }
+.v-wb-row-main { color: var(--v-ink-soft); font-size: var(--v-t-base); overflow-wrap: anywhere; }
+a.v-wb-row-main { color: var(--v-accent-strong); text-decoration: underline; text-underline-offset: 3px; }
+.v-wb-row-conditions { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-row > small { color: var(--v-ink-muted); font-size: var(--v-t-xs); }
+.v-wb-row-links { display: flex; flex-wrap: wrap; gap: var(--v-s1) var(--v-s4); margin-top: var(--v-s1); }
+.v-wb-row-links a { font-size: var(--v-t-sm); }
+
+/* ---------- 版本历史（可折叠，保留原生 details 语义） ---------- */
+.v-wb-versions > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--v-s4);
+  padding: var(--v-s4) var(--v-s5);
+  cursor: pointer;
+  list-style: none;
+}
+.v-wb-versions > summary::-webkit-details-marker { display: none; }
+.v-wb-versions > summary:hover { background: var(--v-surface-hover); }
+.v-wb-versions > summary::after {
+  content: "展开";
+  order: 3;
+  flex: none;
+  padding: 4px var(--v-s2);
+  color: var(--v-ink-soft);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-strong);
+  border-radius: var(--v-r-sm);
+  font-size: var(--v-t-xs);
+  font-weight: 620;
+}
+.v-wb-versions[open] > summary { border-bottom: 1px solid var(--v-line-soft); }
+.v-wb-versions[open] > summary::after { content: "收起"; }
+.v-wb-versions > summary > span:first-child { font-size: var(--v-t-lg); font-weight: 640; }
+.v-wb-versions-hint { margin-left: auto; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+
+.v-wb-version-list { display: grid; gap: var(--v-s2); padding: 0; margin: 0; list-style: none; }
+.v-wb-version-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--v-s4);
+  padding: var(--v-s3) var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line-soft);
+  border-radius: var(--v-r-sm);
+}
+.v-wb-version-list li > span { min-width: 0; color: var(--v-ink-soft); font-size: var(--v-t-base); overflow-wrap: anywhere; }
+.v-wb-version-list .v-btn { flex: none; }
+
+/* ---------- 窄屏 ---------- */
+@media (max-width: 900px) {
+  .v-wb-block-fields { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 760px) {
+  .v-wb-grid, .v-wb-cards { grid-template-columns: minmax(0, 1fr); }
+  .v-wb-form-actions { align-items: stretch; }
+  .v-wb-form-actions .v-btn { flex: 1 1 100%; }
+  .v-wb-form-actions small { flex-basis: 100%; margin-left: 0; text-align: center; }
+  .v-wb-version-list li { align-items: stretch; flex-direction: column; }
+  .v-wb-version-list .v-btn { width: 100%; }
+  .v-wb-versions-hint { display: none; }
+}
+
+.v-wb-versions-empty { margin-top: var(--v-s3); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-wb-version-list li.is-current { background: var(--v-surface-sunken); }
+
+/* 同名折叠入口的历史读法：保留可查询文本，不影响视觉排版 */
+.v-wb-sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* 页面说明与编辑器栅格：行高统一、多列字段底部对齐 */
+.v-workbench .v-head p { line-height: 1.65; }
+.v-wb-block-fields { align-items: end; }
+.v-wb-form-actions .v-btn { min-height: 36px; }

@@ -1,0 +1,56 @@
+/* 持仓页：概况 → 明细 → 可视化 → 保护 → 权益 → 台账。 */
+.v-portfolio-summary { margin-bottom: var(--v-s4); }
+.v-portfolio-summary .v-stats { margin-top: var(--v-s4); border: 0; box-shadow: none; background: transparent; }
+.v-portfolio-summary .v-stat { padding: var(--v-s4) var(--v-s5) var(--v-s4) 0; }
+.v-portfolio-summary .v-stat:first-child { padding-left: 0; }
+.v-portfolio-visuals { margin: var(--v-s4) 0; }
+.v-donut { display: grid; place-items: center; padding: var(--v-s2) 0 var(--v-s4); }
+.v-legend-dot.tone-0 { background: var(--v-accent); }
+.v-legend-dot.tone-1 { background: var(--v-ink); }
+.v-legend-dot.tone-2 { background: var(--v-ink-muted); }
+.v-legend-dot.tone-3 { background: var(--v-line-strong); }
+.v-legend-dot.tone-4 { background: var(--v-up); }
+.v-legend-dot.tone-5 { background: var(--v-line); }
+
+/* 盈利保护 */
+.v-protection-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--v-s4); margin-top: var(--v-s3); }
+.v-protection-summary span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-protection-summary strong { display: block; margin-top: 2px; color: var(--v-ink); font-size: var(--v-t-xl); font-variant-numeric: tabular-nums; }
+.v-protection-grid { margin-top: var(--v-s4); }
+.v-protection-card {
+  display: grid;
+  gap: var(--v-s3);
+  padding: var(--v-s4);
+  background: var(--v-surface-strong);
+  border: 1px solid var(--v-line);
+  border-left: 3px solid var(--v-line-strong);
+  border-radius: var(--v-r-sm);
+}
+.v-protection-card.is-triggered { border-left-color: var(--v-accent); }
+.v-protection-card.is-review_required { border-left-color: var(--v-warn); }
+.v-protection-card.is-data_gap { border-left-color: var(--v-ink-muted); }
+.v-protection-card header { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--v-s3); }
+.v-protection-card header strong { font-size: var(--v-t-lg); }
+.v-protection-card header span { display: block; color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-protection-card.is-empty { justify-items: start; border-left-color: var(--v-line); }
+.v-protection-card footer { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s3); color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-sleeve { display: flex; height: 8px; overflow: hidden; background: var(--v-surface-sunken); border-radius: var(--v-r-pill); }
+.v-sleeve i { background: var(--v-ink); }
+.v-sleeve em { background: var(--v-accent); }
+.v-ladder { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: var(--v-s2); padding-top: var(--v-s2); border-top: 1px solid var(--v-line-soft); font-size: var(--v-t-sm); text-align: center; font-variant-numeric: tabular-nums; }
+.v-ladder small { display: block; margin-bottom: 2px; color: var(--v-ink-muted); font-size: var(--v-t-xs); }
+.v-journey { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 1px; background: var(--v-line); border-radius: var(--v-r-sm); overflow: hidden; }
+.v-journey span { padding: var(--v-s2) var(--v-s3); background: var(--v-surface-sunken); color: var(--v-ink-muted); font-size: var(--v-t-xs); }
+.v-journey strong { display: block; margin-top: 2px; color: var(--v-ink); font-size: var(--v-t-base); font-variant-numeric: tabular-nums; }
+.v-alerts { display: grid; gap: var(--v-s2); margin-top: var(--v-s4); padding: var(--v-s4); background: var(--v-warn-soft); border: 1px solid color-mix(in srgb, var(--v-warn) 25%, transparent); border-radius: var(--v-r-sm); }
+.v-alerts h3 { font-size: var(--v-t-md); }
+.v-alerts > div { display: flex; align-items: center; justify-content: space-between; gap: var(--v-s3); padding-top: var(--v-s2); border-top: 1px solid color-mix(in srgb, var(--v-warn) 25%, transparent); font-size: var(--v-t-sm); }
+
+/* 权益历史 */
+.v-equity { display: grid; gap: var(--v-s3); margin: var(--v-s4) 0; }
+.v-equity-toggle { justify-self: start; }
+.v-equity .v-figure { margin: 0; }
+
+/* 台账与表单 */
+.v-portfolio-editors { margin: var(--v-s4) 0; }
+.v-portfolio-editors .v-section + .v-section { margin-top: 0; }
