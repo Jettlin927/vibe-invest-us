@@ -1282,7 +1282,7 @@ test('主 Agent 经真实 PostgreSQL、HTTP 与 SSE 启动并展示独立消息�
     assert.equal(news.researchQuestion,
       `核实 ${research.symbol} 的监管、诉讼和合规事件是否改变未来一至四周判断。`)
     assert.equal(news.reason, '主 Agent 请求独立核实监管与法律风险证据。')
-    assert.deepEqual(externalQueries, [`${research.symbol} 近期公司新闻 公告 事件`])
+    assert.deepEqual(externalQueries, [`${research.symbol} NVDA product event`])
     assert.doesNotMatch(JSON.stringify(news), /100 股|成本 90|现金 50000/)
 
     const mainLedger = await events.list(created.sessionId, 0)
@@ -1346,7 +1346,7 @@ test('主 Agent 经真实 PostgreSQL、HTTP 与 SSE 启动并展示独立消息�
   }
 })
 
-test('Web Search 只在三源资格事件后投影并经正文核实生成专项版本', {
+test('Web Search 常驻可用并经正文核实生成专项版本', {
   skip: !databaseUrl,
   concurrency: false,
 }, async () => {
@@ -1422,19 +1422,11 @@ test('Web Search 只在三源资格事件后投影并经正文核实生成专项
     const news = research.specialistAgents.find((agent: any) => agent.domain === 'news')
     assert.ok(news)
     const serialized = JSON.stringify(news.events)
-    assert.equal(webSearchCalls, 1)
-    assert.match(serialized, /web_search_eligibility/)
+    assert.equal(webSearchCalls, 2)
     assert.match(serialized, /search_web_evidence/)
-    assert.match(serialized, /tool_not_available/)
+    assert.doesNotMatch(serialized, /tool_not_available/)
     assert.match(serialized, /fact:web:e2e:lead/)
     assert.match(serialized, /fact:web:e2e:verified/)
-    const eligibilitySequence = news.events.find((event: any) => event.type === 'web_search_eligibility').sequence
-    const candidateResultSequence = news.events.find((event: any) => (
-      event.type === 'tool_result' && event.name === 'search_news_candidates'
-    )).sequence
-    assert.ok(eligibilitySequence > candidateResultSequence)
-    const replay = await app.inject({ method: 'GET', url: `/api/agent-sessions/${news.id}/events` })
-    assert.match(replay.body, /event: web_search_eligibility/)
     const versions = (await app.inject({
       method: 'GET', url: `/api/research/${created.analysisId}/report-versions`,
     })).json().items
