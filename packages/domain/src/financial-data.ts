@@ -25,6 +25,20 @@ export type FactQueryResult = {
   eligibility?: unknown
 }
 
+export function newsDocumentUrl(fact: FinancialFact): string | undefined {
+  if (!['news', 'company_event', 'web_search_lead', 'news_document'].includes(fact.type)) return undefined
+  const value = fact.value as { url?: unknown; link?: unknown } | null
+  for (const candidate of [fact.sourceReference, value?.url, value?.link]) {
+    if (typeof candidate !== 'string') continue
+    try {
+      const url = new URL(candidate)
+      if ((url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password) {
+        return url.href
+      }
+    } catch { /* 部分来源把链接单独放在 value 中 */ }
+  }
+}
+
 export type PaginatedFactQueryResult = FactQueryResult & {
   returnedCount: number
   totalCount: number

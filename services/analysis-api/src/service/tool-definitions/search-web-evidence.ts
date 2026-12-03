@@ -4,7 +4,7 @@ import type { RegisteredToolDefinition } from './types.js'
 export const searchWebEvidenceDefinition: RegisteredToolDefinition = {
   model: {
     name: 'search_web_evidence',
-    description: '仅在三个既定新闻源均不合格后搜索外部线索；结果仍须读取正文核实',
+    description: '按主题搜索外部线索，用于补查突发事件、监管与行业动态。结果仍须读取正文核实',
     parameters: Type.Object({ query: Type.String({ minLength: 1, maxLength: 500 }) }),
   },
   resultSchema: Type.Object({ facts: Type.Array(Type.Unknown()) }),

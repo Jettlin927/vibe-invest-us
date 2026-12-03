@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from threading import Barrier
 
 from app.service.context import (
     build_financial_context, company_event_facts, read_news_document_fact, search_news_facts,
@@ -250,6 +251,28 @@ def test_company_events_are_distinct_title_only_candidates_with_source_status():
         "symbol": "NVDA", "title": item.title, "summary": item.summary, "url": item.url,
     }
     assert sources[0].status == "ok"
+
+
+def test_news_sources_run_concurrently_and_keep_successes_when_a_source_fails():
+    barrier = Barrier(3, timeout=2)
+    item = NewsItem(title="NVDA supplies chips", source="wire", published_at=NOW,
+                    fetched_at=NOW, url="https://example.com/news", summary="Details", symbols=["NVDA"])
+
+    class ConcurrentSource(Source):
+        def fetch(self, query):
+            assert query == "NVDA chips"
+            barrier.wait()
+            return super().fetch(query)
+
+    facts, sources = search_news_facts("NVDA chips", NOW, [
+        ConcurrentSource("wire", [item]),
+        ConcurrentSource("limited", error=RuntimeError("rate_limited")),
+        ConcurrentSource("empty", []),
+    ])
+    assert [fact.value["title"] for fact in facts] == [item.title]
+    assert [(source.source, source.status) for source in sources] == [
+        ("wire", "ok"), ("limited", "failed"), ("empty", "empty"),
+    ]
 
 
 def test_financial_metric_series_pages_normalized_periods_without_xbrl_fields():

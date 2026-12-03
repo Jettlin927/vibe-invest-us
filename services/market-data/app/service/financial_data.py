@@ -89,9 +89,7 @@ def news_search(keyword: str) -> FactQueryResult:
 
 
 def news_document(candidate: AtomicFact) -> NewsDocumentResult:
-    valid_candidate = (candidate.type == "news" and candidate.evidenceLevel == "title_only") \
-        or (candidate.type == "web_search_lead" and candidate.evidenceLevel == "lead")
-    if not valid_candidate:
+    if candidate.type not in {"news", "company_event", "web_search_lead", "news_document"}:
         raise ValueError("news_candidate_invalid")
 
     def reader(url: str, max_bytes: int):

@@ -26,6 +26,41 @@ def test_health_reports_financial_data_service_ready():
     }
 
 
+def test_news_document_route_reads_company_events_and_snapshot_news(monkeypatch):
+    from app.domain.models import NewsItem
+
+    now = datetime(2026, 8, 12, tzinfo=timezone.utc)
+    url = "https://example.com/company-event"
+
+    class Source:
+        name = "example-ir"
+
+        def fetch(self, symbol):
+            return [NewsItem(title=f"{symbol} event", source=self.name, published_at=now,
+                             fetched_at=now, url=url, summary="Event headline", symbols=[symbol])]
+
+    def read_document(reference, max_bytes, timeout):
+        assert reference == url
+        assert max_bytes == 65536
+        return b"<p>Verified event details</p>", "text/html", False, reference
+
+    monkeypatch.setattr("app.service.financial_data.build_sources", lambda *_: [Source()])
+    monkeypatch.setattr("app.service.financial_data.read_limited_document", read_document)
+    with TestClient(app) as client:
+        response = client.post("/v1/company-events", params={"symbol": "NVDA"})
+        assert response.status_code == 200
+        event = response.json()["facts"][0]
+        assert event["type"] == "company_event"
+        snapshot_news = {**event, "id": "fact:snapshot-news", "type": "news", "evidenceLevel": None}
+        for candidate in [event, snapshot_news]:
+            document = client.post("/v1/news-document", json={"candidate": candidate})
+            assert document.status_code == 200
+            result = document.json()["facts"][0]
+            assert result["evidenceLevel"] == "verified_news"
+            assert result["value"]["candidateFactId"] == candidate["id"]
+            assert "Verified event details" in document.json()["excerpt"]
+
+
 def test_financial_data_runtime_disables_access_logs_that_can_include_tool_parameters():
     repository = Path(__file__).parents[3]
     dockerfile = (repository / "services/market-data/Dockerfile").read_text()

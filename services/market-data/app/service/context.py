@@ -368,18 +368,21 @@ def filing_document_page(symbol: str, filing_id: str, cursor: Optional[str],
 def search_news_facts(keyword: str, now: datetime, news_sources: Iterable[Any],
                       include_eligibility: bool = False, qualified_urls=None):
     normalized_keyword = " ".join(keyword.strip().split())
-    statuses, collected, source_items = [], [], []
-    for source in news_sources:
+
+    def fetch(source):
         try:
-            items = source.fetch(normalized_keyword)
-            statuses.append(SourceStatus(
-                source=source.name, status="ok" if items else "empty", item_count=len(items or []),
-            ))
-            collected.extend(items or [])
-            source_items.append((source.name, items or [], None))
+            return source.name, source.fetch(normalized_keyword) or [], None
         except Exception as error:
-            statuses.append(SourceStatus(source=source.name, status="failed", error=_safe_error(error), item_count=0))
-            source_items.append((source.name, [], "unavailable"))
+            return source.name, [], _safe_error(error)
+
+    statuses, collected, source_items = [], [], []
+    for name, items, error in _FINANCIAL_CONTEXT_EXECUTOR.map(fetch, news_sources):
+        statuses.append(SourceStatus(
+            source=name, status="failed" if error else "ok" if items else "empty",
+            error=error, item_count=len(items),
+        ))
+        collected.extend(items)
+        source_items.append((name, items, "unavailable" if error else None))
     facts, seen = [], set()
     for candidate in sorted(collected, key=lambda item: item.published_at, reverse=True):
         item = candidate if isinstance(candidate, NewsItem) else NewsItem(**candidate)
