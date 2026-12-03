@@ -115,6 +115,8 @@ export type AnalyzeInput = {
   runtimeResume?: RuntimeResume
   runtimeFollowUp?: RuntimeFollowUp
   knownFacts: Fact[]
+  /** 短编号 → 真实 fact.id；提交报告时由服务端回填。 */
+  factAliases?: Record<string, string>
   refreshKnownFacts?: () => Promise<Fact[]>
   finalizationOnly?: boolean
   priorSpecialistOutcomes?: Array<{
@@ -183,6 +185,7 @@ export type AnalyzeNewsInput = {
   researchQuestion: string
   runtimeResume?: RuntimeResume
   knownFacts: Fact[]
+  factAliases?: Record<string, string>
   searchNewsCandidates: (
     query: string, signal: AbortSignal,
   ) => Promise<{ facts: Fact[]; [key: string]: unknown }>
@@ -211,6 +214,7 @@ export type AnalyzeFundamentalInput = {
   researchQuestion: string
   runtimeResume?: RuntimeResume
   knownFacts: Fact[]
+  factAliases?: Record<string, string>
   getFinancialOverview: (
     symbol: string, signal: AbortSignal,
   ) => Promise<{ facts: Fact[]; [key: string]: unknown }>
@@ -242,6 +246,7 @@ export type AnalyzeTechnicalInput = {
   researchQuestion: string
   runtimeResume?: RuntimeResume
   knownFacts: Fact[]
+  factAliases?: Record<string, string>
   getTechnicalEvidence: (
     symbol: string, signal: AbortSignal,
   ) => Promise<{ facts: Fact[]; [key: string]: unknown }>
