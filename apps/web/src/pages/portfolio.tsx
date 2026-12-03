@@ -26,11 +26,12 @@ type PortfolioSortKey = typeof portfolioColumns[number]['key']
 
 export function PortfolioPage({
   portfolio, history, events, protection, loaded, loadFailed, refreshing,
-  onRefreshQuotes, onSave, onSaveCash, onBuy, onReduce, onSaveProtection, onAcknowledgeProtection, onDelete,
+  onRefreshQuotes, onSave, onSaveCash, onSavePrincipal, onBuy, onReduce, onSaveProtection, onAcknowledgeProtection, onDelete,
 }: PortfolioPageProps) {
   const [reducing, setReducing] = useState<PortfolioPosition | null>(null)
   const [buying, setBuying] = useState<string | null>(null)
   const [planning, setPlanning] = useState<PortfolioPosition | null>(null)
+  const [editingPrincipal, setEditingPrincipal] = useState(false)
   const [sort, setSort] = useState<{ key: PortfolioSortKey; direction: 'ascending' | 'descending' }>({ key: 'symbol', direction: 'ascending' })
   const refreshState = useRef({ refreshing, onRefreshQuotes })
   useEffect(() => { refreshState.current = { refreshing, onRefreshQuotes } }, [refreshing, onRefreshQuotes])
@@ -112,7 +113,10 @@ export function PortfolioPage({
             {refreshing ? '正在刷新行情…' : `${quoteFreshnessLabel(portfolio.quotes, refreshing)} · 每 10 秒自动刷新`}
           </p>
         </div>
-        {unpriced > 0 && <Chip tone="warn">{unpriced} 项行情缺失</Chip>}
+        <div className="v-card-actions">
+          {unpriced > 0 && <Chip tone="warn">{unpriced} 项行情缺失</Chip>}
+          <button className="v-btn v-btn-sm" onClick={() => setEditingPrincipal(true)}>{portfolio.principal === null ? '设置本金' : '修改本金'}</button>
+        </div>
       </div>
       <div className="v-stats">
         <Stat
@@ -137,6 +141,13 @@ export function PortfolioPage({
           tone={portfolio.totalUnrealizedProfitLoss}
         />
       </div>
+      {portfolio.recovery && <div className="v-recovery" role="group" aria-label="回本进度">
+        <span className="v-principal-label">本金线<strong>{formatMoney(portfolio.principal!)}</strong></span>
+        <span>距回本还差<strong>{formatMoney(portfolio.recovery.shortfall)}</strong></span>
+        <span>回本所需涨幅<strong>{portfolio.recovery.requiredReturn === null ? '—' : formatPercent(portfolio.recovery.requiredReturn)}</strong>
+          {portfolio.recovery.requiredReturn === null && <small>当前总值为零，无法计算涨幅</small>}
+        </span>
+      </div>}
     </section>
 
     <DisclosureSection
@@ -201,7 +212,7 @@ export function PortfolioPage({
     </div>
 
     <ProfitProtectionPanel portfolio={portfolio} protection={protection} onPlan={setPlanning} onAcknowledge={onAcknowledgeProtection} />
-    <EquityHistory history={history} />
+    <EquityHistory history={history} principal={portfolio.recovery ? portfolio.principal : null} />
 
     <div className="v-grid v-grid-2 v-portfolio-editors">
       <DisclosureSection name="cash" title="资金调整" eyebrow="入金或出金" defaultOpen={false}>
@@ -226,6 +237,11 @@ export function PortfolioPage({
 
     <EventLedger events={events} />
 
+    {editingPrincipal && <PrincipalDialog
+      principal={portfolio.principal}
+      onCancel={() => setEditingPrincipal(false)}
+      onSubmit={async (principal) => { const saved = await onSavePrincipal(principal); if (saved) setEditingPrincipal(false); return saved }}
+    />}
     {buying !== null && <BuyDialog
       initialSymbol={buying}
       portfolio={portfolio}
@@ -352,7 +368,7 @@ function ProfitProtectionPanel({ portfolio, protection, onPlan, onAcknowledge }:
   </DisclosureSection>
 }
 
-function EquityHistory({ history }: { history: PortfolioEquitySnapshot[] }) {
+function EquityHistory({ history, principal }: { history: PortfolioEquitySnapshot[]; principal: number | null }) {
   const { open, toggle } = useDisclosure('equity-details', false)
   const chronological = [...history].reverse()
   return <section className="v-card v-equity">
@@ -364,7 +380,7 @@ function EquityHistory({ history }: { history: PortfolioEquitySnapshot[] }) {
     </header>
     {history.length > 1
       ? <figure className="v-figure">
-        <EquityCurve points={chronological} label={`组合权益历史，共 ${history.length} 个观测点`} />
+        <EquityCurve points={chronological} principal={principal} label={`组合权益历史，共 ${history.length} 个观测点`} />
         <figcaption><span>{chronological[0]!.marketDay}</span><span>USD</span><span>{chronological.at(-1)?.marketDay}</span></figcaption>
       </figure>
       : <EmptyState title="暂无权益曲线" hint="产生至少两个完整估值日后显示。" />}
@@ -424,6 +440,45 @@ function EventLedger({ events }: { events: PortfolioEvent[] }) {
       </table>
     </div> : <EmptyState title="暂无调仓记录" hint="买入、卖出、资金调整或校准后在这里留下记录。" />}
   </DisclosureSection>
+}
+
+function PrincipalDialog({ principal, onCancel, onSubmit }: {
+  principal: number | null
+  onCancel: () => void
+  onSubmit: (principal: number | null) => Promise<boolean>
+}) {
+  const returnFocus = useRef(document.activeElement)
+  const [amount, setAmount] = useState(principal === null ? '' : String(principal))
+  const [saving, setSaving] = useState(false)
+  const submitting = useRef(false)
+  const [error, setError] = useState('')
+  useEffect(() => () => {
+    if (returnFocus.current instanceof HTMLElement && returnFocus.current.isConnected) returnFocus.current.focus()
+  }, [])
+  const value = Number(amount)
+  const valid = amount.trim() !== '' && Number.isFinite(value) && value > 0
+  async function save(next: number | null) {
+    if (submitting.current) return
+    submitting.current = true; setSaving(true); setError('')
+    try {
+      if (!await onSubmit(next)) setError('本金保存失败，请重试。')
+    } catch {
+      setError('本金保存失败，请重试。')
+    } finally { submitting.current = false; setSaving(false) }
+  }
+  return <Dialog open title={principal === null ? '设置本金' : '修改本金'} onClose={() => { if (!submitting.current) onCancel() }}>
+    <form className="v-dialog-body" onSubmit={(event) => { event.preventDefault(); if (valid) void save(value) }}>
+      <p className="v-note">填写用于判断回本的账户本金（USD）。入金或出金后，请按你的回本目标调整此金额。</p>
+      <Field label="账户本金（USD）"><input className="v-input" aria-label="账户本金（USD）" autoFocus type="number" min="0.01" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} disabled={saving} required /></Field>
+      <p className="v-note">仅在组合总值低于本金时显示本金线、回本差额与所需涨幅。设置本金不会改变现金和持仓。</p>
+      {error && <p className="v-banner" role="alert">{error}</p>}
+      <div className="v-dialog-actions">
+        {principal !== null && <button className="v-btn v-btn-danger" type="button" disabled={saving} onClick={() => void save(null)}>清除本金</button>}
+        <button className="v-btn" type="button" disabled={saving} onClick={onCancel}>取消</button>
+        <button className="v-btn v-btn-primary" type="submit" disabled={!valid || saving}>{saving ? '保存中…' : '保存本金'}</button>
+      </div>
+    </form>
+  </Dialog>
 }
 
 function BuyDialog({ initialSymbol, portfolio, onCancel, onSubmit }: {

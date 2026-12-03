@@ -21,6 +21,7 @@ export const productApi = {
     reconcile: (symbol: string, input: { quantity: number; averageCost: number }) => request(`/api/positions/${id(symbol)}`, 'PUT', input),
     remove: (symbol: string) => request(`/api/positions/${id(symbol)}`, 'DELETE'),
     adjustCash: (input: { cash: number }) => request('/api/portfolio/cash', 'PUT', input),
+    setPrincipal: (principal: number | null) => request('/api/portfolio/principal', 'PUT', { principal }),
     buy: (symbol: string, input: { quantity: number; price: number }) => request(`/api/positions/${id(symbol)}/buy`, 'POST', input),
     sell: (symbol: string, input: { quantity: number; price: number }) => request(`/api/positions/${id(symbol)}/reduce`, 'POST', input),
     protection: () => request('/api/profit-protection'),

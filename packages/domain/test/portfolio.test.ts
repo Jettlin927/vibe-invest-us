@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { calculateBuy, calculateSell, calculatePortfolioOverview, calculatePortfolioContext } from '../src/portfolio.js'
+import { calculateBuy, calculateSell, calculatePortfolioOverview, calculatePortfolioContext, calculatePortfolioRecovery } from '../src/portfolio.js'
 
 test('买卖规则独立计算成本、现金与已实现盈亏，拒绝不足的现金和持仓', () => {
   const position = { symbol: 'TEST', quantity: 10, averageCost: 20 }
@@ -33,6 +33,25 @@ test('行情不齐时保留缺口，当前标的语境不泄露其他持仓明�
   assert.equal(context.position!.symbol, 'AAA')
   assert.equal(context.portfolio.totalMarketValue, null)
   assert.equal(JSON.stringify(context).includes('BBB'), false)
+})
+
+test('本金线只在完整账户总值低于本金时计算回本差额和所需涨幅', () => {
+  const overview = calculatePortfolioOverview(
+    [{ symbol: 'AAA', quantity: 2, averageCost: 80 }], 50, { AAA: 100 }, {}, 300,
+  )
+  assert.equal(overview.principal, 300)
+  assert.deepEqual(overview.recovery, { shortfall: 50, requiredReturn: 0.2 })
+  const hiddenCases: Array<[number | null, number | null]> = [
+    [null, 300], [300, 300], [350, 300], [250, null], [250, 0], [250, -1], [250, Infinity],
+  ]
+  for (const [totalEquity, principal] of hiddenCases) {
+    assert.equal(calculatePortfolioRecovery(totalEquity, principal), null)
+  }
+  assert.deepEqual(calculatePortfolioRecovery(0, 300), { shortfall: 300, requiredReturn: null })
+  assert.deepEqual(calculatePortfolioRecovery(-50, 300), { shortfall: 350, requiredReturn: null })
+  const unpriced = calculatePortfolioOverview(overview.positions, 50, {}, {}, 300)
+  assert.equal(unpriced.principal, 300)
+  assert.equal(unpriced.recovery, null)
 })
 
 test('当天行情使用昨收而非持仓成本，缺失或无效昨收不计算涨跌', () => {

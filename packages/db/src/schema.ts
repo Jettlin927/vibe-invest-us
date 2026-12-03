@@ -3,7 +3,7 @@ import { workbenchMigrationSql } from './workbench.js'
 import { Pool } from 'pg'
 import { defaultRuntimeSettings } from '@vibe-invest/contracts'
 
-export const schemaVersion = 32
+export const schemaVersion = 33
 
 const migrationSql = `
 ${workbenchMigrationSql}
@@ -28,8 +28,12 @@ CREATE TABLE IF NOT EXISTS positions (
 CREATE TABLE IF NOT EXISTS portfolio_settings (
   id integer PRIMARY KEY CHECK (id = 1),
   cash numeric NOT NULL CHECK (cash >= 0),
+  principal numeric CHECK (principal > 0 AND principal < 'Infinity'::numeric),
   updated_at timestamptz NOT NULL
 );
+
+ALTER TABLE portfolio_settings ADD COLUMN IF NOT EXISTS principal numeric
+  CHECK (principal > 0 AND principal < 'Infinity'::numeric);
 
 INSERT INTO portfolio_settings (id, cash, updated_at)
 VALUES (1, 0, now())
@@ -727,12 +731,18 @@ INSERT INTO portfolio_events (id, kind, symbol, quantity, price, note, created_a
 SELECT 'opening:position:' || symbol, 'reconcile', symbol, quantity, average_cost,
        '期初建仓：迁移自手工快照持仓', updated_at
 FROM positions
+WHERE NOT EXISTS (
+  SELECT 1 FROM product_schema_migrations WHERE version = 25
+)
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO portfolio_events (id, kind, amount, note, created_at)
 SELECT 'opening:cash', 'cash_adjust', cash, '期初入金：迁移自手工维护现金', updated_at
 FROM portfolio_settings
 WHERE id = 1 AND cash > 0
+  AND NOT EXISTS (
+    SELECT 1 FROM product_schema_migrations WHERE version = 25
+  )
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO product_schema_migrations (version)
@@ -764,6 +774,8 @@ VALUES (31)
 ON CONFLICT (version) DO NOTHING;
 
 INSERT INTO product_schema_migrations (version) VALUES (32) ON CONFLICT (version) DO NOTHING;
+
+INSERT INTO product_schema_migrations (version) VALUES (33) ON CONFLICT (version) DO NOTHING;
 
 ${researchSourceMigrationSql}
 

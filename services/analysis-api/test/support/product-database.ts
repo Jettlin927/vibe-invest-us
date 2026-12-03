@@ -17,6 +17,7 @@ export function createTestProductDatabase() {
   const protectionStates = new Map<string, ProfitProtectionStateRecord>()
   const protectionTriggers = new Map<string, ProfitProtectionTriggerRecord>()
   let cash = 0
+  let principal: number | null = null
   const analyses = new Map<string, AnalysisRecord>()
   const conversationParents = new Map<string, string | null>()
   const analysisTombstones = new Set<string>()
@@ -94,6 +95,8 @@ export function createTestProductDatabase() {
   const portfolioRepository: PortfolioRepository = {
     async list() { return [...positions.values()].sort((left, right) => left.symbol.localeCompare(right.symbol)) },
     async cash() { return cash },
+    async principal() { return principal },
+    async setPrincipal(value) { principal = value; return principal },
     async recordBuy(symbol, quantity, price, note = '') {
       const spent = quantity * price
       if (spent > cash) return null

@@ -5,8 +5,8 @@ export type { PortfolioOverview, PortfolioEquitySnapshot, QuoteFreshness } from 
 
 export function createPortfolio(repository: PortfolioRepository) {
   async function overview(marketPrices: Record<string, number>, previousCloses: Record<string, number | null> = {}): Promise<PortfolioOverview> {
-    const [positions, cash] = await Promise.all([repository.list(), repository.cash()])
-    return calculatePortfolioOverview(positions, cash, marketPrices, previousCloses)
+    const [positions, cash, principal] = await Promise.all([repository.list(), repository.cash(), repository.principal()])
+    return calculatePortfolioOverview(positions, cash, marketPrices, previousCloses, principal)
   }
 
   return {
@@ -14,6 +14,7 @@ export function createPortfolio(repository: PortfolioRepository) {
     recordBuy: (symbol: string, quantity: number, price: number, note?: string, operationId?: string) => repository.recordBuy(symbol, quantity, price, note, operationId),
     recordSell: (symbol: string, quantity: number, price: number, note?: string, operationId?: string) => repository.recordSell(symbol, quantity, price, note, operationId),
     adjustCash: (cash: number, note?: string, operationId?: string) => repository.recordCashAdjustment(cash, note, operationId),
+    setPrincipal: (principal: number | null) => repository.setPrincipal(principal),
     reconcile: (position: ProductPosition, note?: string, operationId?: string) => repository.recordReconcile(
       position.symbol, position.quantity, position.averageCost, note, operationId,
     ),

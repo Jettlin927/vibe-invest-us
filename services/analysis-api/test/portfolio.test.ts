@@ -104,6 +104,8 @@ test('用户可以维护现金并查看组合总值、仓位和未实现盈亏',
   assert.equal(response.statusCode, 200)
   assert.deepEqual(response.json(), {
     cash: 500,
+    principal: null,
+    recovery: null,
     totalCost: 2000,
     totalMarketValue: 2100,
     totalEquity: 2600,
@@ -117,6 +119,55 @@ test('用户可以维护现金并查看组合总值、仓位和未实现盈亏',
     ],
   })
   await app.close()
+})
+
+test('用户可以设置和清除本金线，拒绝非法本金且不改变账本', async () => {
+  const dataDir = await mkdtemp(join(tmpdir(), 'vibe-invest-principal-'))
+  const app = await createPricedTestApp(join(dataDir, 'storage'), { NVDA: 100 })
+  try {
+    await app.inject({ method: 'PUT', url: '/api/positions/NVDA', payload: { quantity: 2, averageCost: 120 } })
+    await app.inject({ method: 'PUT', url: '/api/portfolio/cash', payload: { cash: 50 } })
+    const positions = (await app.inject({ method: 'GET', url: '/api/positions' })).json()
+    const events = (await app.inject({ method: 'GET', url: '/api/portfolio/events' })).json()
+    const saved = await app.inject({ method: 'PUT', url: '/api/portfolio/principal', payload: { principal: 300 } })
+    assert.equal(saved.statusCode, 200)
+    assert.equal(saved.json().principal, 300)
+    assert.deepEqual(saved.json().recovery, { shortfall: 50, requiredReturn: 0.2 })
+    assert.equal(saved.json().totalEquity, 250)
+    assert.equal(saved.json().cash, 50)
+    assert.deepEqual(saved.json().positions.map(({ symbol, quantity, averageCost }: {
+      symbol: string; quantity: number; averageCost: number
+    }) => ({ symbol, quantity, averageCost })), positions.positions)
+    const overview = (await app.inject({ method: 'GET', url: '/api/portfolio' })).json()
+    assert.equal(overview.principal, 300)
+    assert.deepEqual(overview.recovery, { shortfall: 50, requiredReturn: 0.2 })
+    const stored = (await app.inject({ method: 'GET', url: '/api/portfolio/stored' })).json()
+    assert.equal(stored.principal, 300)
+    assert.equal(stored.recovery, null)
+
+    for (const payload of [{}, { principal: 0 }, { principal: -1 }, { principal: '300' }, { principal: true }]) {
+      const rejected = await app.inject({ method: 'PUT', url: '/api/portfolio/principal', payload })
+      assert.equal(rejected.statusCode, 400)
+      assert.deepEqual(rejected.json(), { error: 'invalid_principal' })
+    }
+    const infinite = await app.inject({
+      method: 'PUT', url: '/api/portfolio/principal',
+      headers: { 'content-type': 'application/json' }, payload: '{"principal":1e400}',
+    })
+    assert.equal(infinite.statusCode, 400)
+    assert.equal((await app.inject({ method: 'GET', url: '/api/portfolio' })).json().principal, 300)
+    const cleared = await app.inject({ method: 'PUT', url: '/api/portfolio/principal', payload: { principal: null } })
+    assert.equal(cleared.statusCode, 200)
+    assert.equal(cleared.json().principal, null)
+    assert.equal(cleared.json().recovery, null)
+    assert.equal(cleared.json().totalEquity, 250)
+    const after = (await app.inject({ method: 'GET', url: '/api/portfolio' })).json()
+    assert.equal(after.principal, null)
+    assert.equal(after.recovery, null)
+    assert.equal(after.cash, 50)
+    assert.deepEqual((await app.inject({ method: 'GET', url: '/api/positions' })).json(), positions)
+    assert.deepEqual((await app.inject({ method: 'GET', url: '/api/portfolio/events' })).json(), events)
+  } finally { await app.close() }
 })
 
 test('组合读取返回行情观测时间与来源，手动刷新绕过缓存', async () => {
@@ -217,6 +268,8 @@ test('用户不等待外部行情也能读取已保存的持仓和现金', async
   assert.equal(response.statusCode, 200)
   assert.deepEqual(response.json(), {
     cash: 500,
+    principal: null,
+    recovery: null,
     totalCost: 1000,
     totalMarketValue: null,
     totalEquity: null,

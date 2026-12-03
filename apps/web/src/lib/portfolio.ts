@@ -1,7 +1,7 @@
 import type { PortfolioEquitySnapshot, PortfolioOverview, ProfitProtectionOverview, ProfitProtectionStatus } from '../types.js'
 
 export function emptyPortfolio(): PortfolioOverview {
-  return { cash: 0, totalCost: 0, totalMarketValue: 0, totalEquity: 0, totalUnrealizedProfitLoss: 0, totalUnrealizedReturn: null, pricedPositionCount: 0, unpricedPositionCount: 0, positions: [] }
+  return { cash: 0, principal: null, recovery: null, totalCost: 0, totalMarketValue: 0, totalEquity: 0, totalUnrealizedProfitLoss: 0, totalUnrealizedReturn: null, pricedPositionCount: 0, unpricedPositionCount: 0, positions: [] }
 }
 export function emptyProfitProtection(): ProfitProtectionOverview {
   return { summary: { planned: 0, triggered: 0, reviewRequired: 0, dataGap: 0 }, positions: [], triggers: [] }
@@ -19,7 +19,12 @@ export function isPortfolioOverview(value: unknown): value is PortfolioOverview 
   const candidate = value as Record<string, unknown>
   const requiredNumbers = ['cash', 'totalCost', 'pricedPositionCount', 'unpricedPositionCount']
   const nullableNumbers = ['totalMarketValue', 'totalEquity', 'totalUnrealizedProfitLoss', 'totalUnrealizedReturn']
+  const recovery = candidate.recovery as Record<string, unknown> | null
   return requiredNumbers.every((key) => typeof candidate[key] === 'number' && Number.isFinite(candidate[key]))
+    && (candidate.principal === null || (typeof candidate.principal === 'number' && Number.isFinite(candidate.principal) && candidate.principal > 0))
+    && (recovery === null || (typeof recovery === 'object' && recovery !== null
+      && typeof recovery.shortfall === 'number' && Number.isFinite(recovery.shortfall) && recovery.shortfall > 0
+      && (recovery.requiredReturn === null || (typeof recovery.requiredReturn === 'number' && Number.isFinite(recovery.requiredReturn) && recovery.requiredReturn > 0))))
     && nullableNumbers.every((key) => candidate[key] === null || (typeof candidate[key] === 'number' && Number.isFinite(candidate[key])))
     && Array.isArray(candidate.positions)
     && candidate.positions.every((position) => {

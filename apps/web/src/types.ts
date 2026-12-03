@@ -17,6 +17,8 @@ export type QuoteFreshness = {
 }
 export type PortfolioOverview = {
   cash: number; totalCost: number; totalMarketValue: number | null; totalEquity: number | null
+  principal: number | null
+  recovery: { shortfall: number; requiredReturn: number | null } | null
   totalUnrealizedProfitLoss: number | null; totalUnrealizedReturn: number | null
   pricedPositionCount: number; unpricedPositionCount: number; positions: PortfolioPosition[]
   quotes?: QuoteFreshness
@@ -173,6 +175,7 @@ export type PortfolioPageProps = {
   onRefreshQuotes: (automatic?: boolean) => Promise<void>
   onSave: (event: FormEvent<HTMLFormElement>) => Promise<void>
   onSaveCash: (event: FormEvent<HTMLFormElement>) => Promise<void>
+  onSavePrincipal: (principal: number | null) => Promise<boolean>
   onBuy: (symbol: string, quantity: number, price: number) => Promise<boolean>
   onReduce: (symbol: string, quantity: number, price: number) => Promise<boolean>
   onSaveProtection: (symbol: string, input: {

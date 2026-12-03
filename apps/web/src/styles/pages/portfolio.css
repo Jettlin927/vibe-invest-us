@@ -3,6 +3,12 @@
 .v-portfolio-summary .v-stats { margin-top: var(--v-s4); border: 0; box-shadow: none; background: transparent; }
 .v-portfolio-summary .v-stat { padding: var(--v-s4) var(--v-s5) var(--v-s4) 0; }
 .v-portfolio-summary .v-stat:first-child { padding-left: 0; }
+.v-recovery { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--v-s4); margin-top: var(--v-s3); padding-top: var(--v-s4); border-top: 1px dashed var(--v-line-strong); }
+.v-recovery > span { color: var(--v-ink-muted); font-size: var(--v-t-sm); }
+.v-recovery strong { display: block; margin-top: var(--v-s1); color: var(--v-ink); font-size: var(--v-t-xl); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.v-recovery small { display: block; margin-top: var(--v-s1); }
+.v-principal-label::before { content: ''; display: inline-block; width: var(--v-s5); margin-right: var(--v-s2); border-top: 1px dashed var(--v-info); vertical-align: middle; }
+@media (max-width: 520px) { .v-recovery { grid-template-columns: 1fr; } }
 .v-portfolio-visuals { margin: var(--v-s4) 0; }
 .v-donut { display: grid; place-items: center; padding: var(--v-s2) 0 var(--v-s4); }
 .v-legend-dot.tone-0 { background: var(--v-accent); }

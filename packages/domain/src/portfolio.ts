@@ -38,6 +38,9 @@ export type QuoteFreshness = {
 
 export type PortfolioOverview = {
   cash: number
+  /** 用户独立设置的 USD 回本基准；不从持仓成本或现金调整推算。 */
+  principal: number | null
+  recovery: { shortfall: number; requiredReturn: number | null } | null
   totalCost: number
   totalMarketValue: number | null
   totalEquity: number | null
@@ -73,7 +76,7 @@ export type PortfolioEquitySnapshot = {
   dailyReturn: number | null
 }
 
-export function calculatePortfolioOverview(positions: ProductPosition[], cash: number, marketPrices: Record<string, number>, previousCloses: Record<string, number | null> = {}): PortfolioOverview {
+export function calculatePortfolioOverview(positions: ProductPosition[], cash: number, marketPrices: Record<string, number>, previousCloses: Record<string, number | null> = {}, principal: number | null = null): PortfolioOverview {
   const values = positions.map((position) => {
     const observedPrice = marketPrices[position.symbol]
     const marketPrice = Number.isFinite(observedPrice) && observedPrice! >= 0 ? observedPrice! : null
@@ -102,7 +105,8 @@ export function calculatePortfolioOverview(positions: ProductPosition[], cash: n
     ? priced.reduce((total, position) => total + position.unrealizedProfitLoss!, 0)
     : null
   return {
-    cash, totalCost, totalMarketValue, totalEquity, totalUnrealizedProfitLoss,
+    cash, principal, recovery: calculatePortfolioRecovery(totalEquity, principal),
+    totalCost, totalMarketValue, totalEquity, totalUnrealizedProfitLoss,
     totalUnrealizedReturn: totalUnrealizedProfitLoss === null || pricedCost === 0 ? null : totalUnrealizedProfitLoss / pricedCost,
     pricedPositionCount: priced.length,
     unpricedPositionCount: values.length - priced.length,
@@ -111,6 +115,13 @@ export function calculatePortfolioOverview(positions: ProductPosition[], cash: n
       portfolioWeight: totalEquity && position.marketValue !== null ? position.marketValue / totalEquity : null,
     })),
   }
+}
+
+export function calculatePortfolioRecovery(totalEquity: number | null, principal: number | null): PortfolioOverview['recovery'] {
+  if (principal === null || !Number.isFinite(principal) || principal <= 0
+    || totalEquity === null || !Number.isFinite(totalEquity) || totalEquity >= principal) return null
+  const shortfall = principal - totalEquity
+  return { shortfall, requiredReturn: totalEquity > 0 ? shortfall / totalEquity : null }
 }
 
 export function calculatePortfolioContext(positions: ProductPosition[], symbol: string, marketPrices: Record<string, number>) {

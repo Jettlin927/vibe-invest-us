@@ -9,12 +9,14 @@ import {
   createPortfolioRepository,
   createRuntimeSettingsRepository,
   createToolProjectionRepository,
+  migrate,
 } from '@vibe-invest/db'
 
 import { buildApp } from '../src/app.js'
 import type { ModelEvent } from '../src/service/agent-runtime/model.js'
 
 const databaseUrl = process.env.TEST_DATABASE_URL
+const migrationUrl = process.env.TEST_MIGRATION_DATABASE_URL
 
 function createPostgresApp(now?: () => Date) {
   const pool = createPool(databaseUrl!)
@@ -38,6 +40,60 @@ function createPostgresApp(now?: () => Date) {
     now,
   })
 }
+
+test('真实 PostgreSQL 本金线设置和清除在重启后持久化，拒绝非法值且不改账本', {
+  skip: !databaseUrl || !migrationUrl, concurrency: false,
+}, async () => {
+  const migrationPool = createPool(migrationUrl!)
+  try {
+    await migrationPool.query('ALTER TABLE portfolio_settings DROP COLUMN principal')
+    await migrationPool.query('DELETE FROM product_schema_migrations WHERE version = 33')
+  } finally { await migrationPool.end() }
+  await migrate(migrationUrl!)
+  await migrate(migrationUrl!)
+  const app = createPostgresApp()
+  let before: { cash: number; positions: unknown; principal: number | null }
+  let events: unknown
+  try {
+    await app.ready()
+    before = (await app.inject({ method: 'GET', url: '/api/portfolio/stored' })).json()
+    assert.equal(before.principal, null)
+    events = (await app.inject({ method: 'GET', url: '/api/portfolio/events' })).json()
+    const saved = await app.inject({ method: 'PUT', url: '/api/portfolio/principal', payload: { principal: 1234.56 } })
+    assert.equal(saved.statusCode, 200)
+    assert.equal(saved.json().principal, 1234.56)
+    assert.deepEqual(saved.json().recovery, { shortfall: 1234.56, requiredReturn: null })
+    assert.equal(saved.json().totalEquity, 0)
+    assert.equal(saved.json().cash, before.cash)
+    assert.deepEqual(saved.json().positions, before.positions)
+    for (const principal of [0, -10, '1000']) {
+      const rejected = await app.inject({ method: 'PUT', url: '/api/portfolio/principal', payload: { principal } })
+      assert.equal(rejected.statusCode, 400)
+    }
+  } finally { await app.close() }
+  const restarted = createPostgresApp()
+  try {
+    const stored = (await restarted.inject({ method: 'GET', url: '/api/portfolio/stored' })).json()
+    assert.equal(stored.principal, 1234.56)
+    assert.equal(stored.cash, before!.cash)
+    assert.deepEqual(stored.positions, before!.positions)
+    assert.deepEqual((await restarted.inject({ method: 'GET', url: '/api/portfolio/events' })).json(), events)
+    const cleared = await restarted.inject({ method: 'PUT', url: '/api/portfolio/principal', payload: { principal: null } })
+    assert.equal(cleared.statusCode, 200)
+    assert.equal(cleared.json().principal, null)
+    assert.equal(cleared.json().recovery, null)
+    assert.equal(cleared.json().totalEquity, 0)
+  } finally { await restarted.close() }
+  const clearedReadback = createPostgresApp()
+  try {
+    const stored = (await clearedReadback.inject({ method: 'GET', url: '/api/portfolio/stored' })).json()
+    assert.equal(stored.principal, null)
+    assert.equal(stored.recovery, null)
+    assert.equal(stored.cash, before!.cash)
+    assert.deepEqual(stored.positions, before!.positions)
+    assert.deepEqual((await clearedReadback.inject({ method: 'GET', url: '/api/portfolio/events' })).json(), events)
+  } finally { await clearedReadback.close() }
+})
 
 test('真实 PostgreSQL 新标的买入原子记录持仓现金账本，失败不写入且重启可读回', {
   skip: !databaseUrl, concurrency: false,

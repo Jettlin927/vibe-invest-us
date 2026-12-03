@@ -83,6 +83,15 @@ export function registerPortfolioRoutes(app: FastifyInstance, services: Applicat
     return { cash: result.cash }
   })
 
+  app.put<{ Body: { principal?: unknown } }>('/api/portfolio/principal', async (request, reply) => {
+    const principal = request.body?.principal
+    if (principal !== null && (typeof principal !== 'number' || !Number.isFinite(principal) || principal <= 0)) {
+      return reply.status(400).send({ error: 'invalid_principal' })
+    }
+    await portfolio.setPrincipal(principal)
+    return services.portfolioOverview()
+  })
+
   app.get<{ Querystring: { limit?: string } }>('/api/portfolio/events', async (request) => ({
     events: await portfolio.listEvents(Number(request.query.limit ?? 100)),
   }))

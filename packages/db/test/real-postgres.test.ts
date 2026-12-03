@@ -7,7 +7,7 @@ import { defaultRuntimeSettings } from '@vibe-invest/contracts'
 import {
   checkSchema, createAgentEventRepository, createAnalysisRepository, createConversationRepository, createPool,
   createPortfolioRepository, createProfitProtectionRepository, createRuntimeSettingsRepository, createToolProjectionRepository,
-  createTrackingRepository, migrate,
+  createTrackingRepository, migrate, schemaVersion,
 } from '../src/index.js'
 
 const migrationUrl = process.env.TEST_MIGRATION_DATABASE_URL
@@ -49,6 +49,91 @@ async function removeTrackingFixtures(pool: Pool, runIds: string[]) {
   }
 }
 
+test('真实 PostgreSQL v25/v32 升级及重跑迁移不为后续买入、校准或入金补期初事件', {
+  skip: !migrationUrl || !applicationUrl,
+  concurrency: false,
+}, async () => {
+  await migrate(migrationUrl!)
+  const pool = createPool(applicationUrl!)
+  const migrationPool = createPool(migrationUrl!)
+  const portfolio = createPortfolioRepository(pool)
+  const initialSettings = (await pool.query('SELECT cash::text, updated_at::text FROM portfolio_settings WHERE id = 1')).rows[0]!
+  const note = `post-opening-${crypto.randomUUID()}`
+  const symbols = ['POST25BUY', 'POST25REC']
+  const openingIds = ['opening:cash', ...symbols.map((symbol) => `opening:position:${symbol}`)]
+  try {
+    assert.equal((await pool.query('SELECT id FROM portfolio_events WHERE id = ANY($1)', [openingIds])).rowCount, 0)
+    for (const version of [25, 32]) {
+      await migrationPool.query('DELETE FROM product_schema_migrations WHERE version > $1', [version])
+      await portfolio.recordCashAdjustment(1000, note)
+      assert.ok(await portfolio.recordBuy(symbols[0]!, 2, 10, note))
+      await portfolio.recordReconcile(symbols[1]!, 3, 20, note)
+      const before = {
+        events: (await pool.query('SELECT * FROM portfolio_events ORDER BY id')).rows,
+        positions: (await pool.query('SELECT * FROM positions ORDER BY symbol')).rows,
+        settings: (await pool.query('SELECT * FROM portfolio_settings')).rows,
+      }
+      for (let run = 0; run < 2; run++) {
+        await migrate(migrationUrl!)
+        assert.deepEqual((await pool.query('SELECT * FROM portfolio_events ORDER BY id')).rows, before.events)
+        assert.deepEqual((await pool.query('SELECT * FROM positions ORDER BY symbol')).rows, before.positions)
+        assert.deepEqual((await pool.query('SELECT * FROM portfolio_settings')).rows, before.settings)
+        assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
+      }
+    }
+  } finally {
+    await migrationPool.query('DELETE FROM portfolio_events WHERE note = $1 OR id = ANY($2)', [note, openingIds])
+    await migrationPool.query('DELETE FROM positions WHERE symbol = ANY($1)', [symbols])
+    await migrationPool.query('UPDATE portfolio_settings SET cash = $1, updated_at = $2 WHERE id = 1', [initialSettings.cash, initialSettings.updated_at])
+    await migrate(migrationUrl!)
+    await pool.end()
+    await migrationPool.end()
+  }
+})
+
+test('真实 PostgreSQL v0/v24 历史快照只在首次迁移到 v25 时补期初持仓和现金', {
+  skip: !migrationUrl || !applicationUrl,
+  concurrency: false,
+}, async () => {
+  await migrate(migrationUrl!)
+  const pool = createPool(applicationUrl!)
+  const migrationPool = createPool(migrationUrl!)
+  const initialSettings = (await pool.query('SELECT cash::text, updated_at::text FROM portfolio_settings WHERE id = 1')).rows[0]!
+  const symbol = 'PRE25OPEN'
+  const openingIds = ['opening:cash', `opening:position:${symbol}`]
+  const createdAt = '2026-08-13T00:00:00.000Z'
+  try {
+    assert.equal((await pool.query('SELECT id FROM portfolio_events WHERE id = ANY($1)', [openingIds])).rowCount, 0)
+    for (const version of [0, 24]) {
+      await migrationPool.query('DELETE FROM product_schema_migrations WHERE version > $1', [version])
+      await pool.query('INSERT INTO positions (symbol, quantity, average_cost, updated_at) VALUES ($1, 2, 10, $2)', [symbol, createdAt])
+      await pool.query('UPDATE portfolio_settings SET cash = 1000, updated_at = $1 WHERE id = 1', [createdAt])
+      const before = (await pool.query('SELECT * FROM portfolio_events ORDER BY id')).rows
+      await migrate(migrationUrl!)
+      assert.deepEqual((await pool.query(
+        `SELECT id, kind, symbol, quantity::text, price::text, amount::text, created_at
+         FROM portfolio_events WHERE id = ANY($1) ORDER BY id`, [openingIds],
+      )).rows, [
+        { id: 'opening:cash', kind: 'cash_adjust', symbol: null, quantity: null, price: null, amount: '1000', created_at: new Date(createdAt) },
+        { id: `opening:position:${symbol}`, kind: 'reconcile', symbol, quantity: '2', price: '10', amount: null, created_at: new Date(createdAt) },
+      ])
+      const after = (await pool.query('SELECT * FROM portfolio_events ORDER BY id')).rows
+      assert.deepEqual(after.filter((event) => !openingIds.includes(event.id)), before)
+      await migrate(migrationUrl!)
+      assert.deepEqual((await pool.query('SELECT * FROM portfolio_events ORDER BY id')).rows, after)
+      await migrationPool.query('DELETE FROM portfolio_events WHERE id = ANY($1)', [openingIds])
+      await pool.query('DELETE FROM positions WHERE symbol = $1', [symbol])
+    }
+  } finally {
+    await migrationPool.query('DELETE FROM portfolio_events WHERE id = ANY($1)', [openingIds])
+    await migrationPool.query('DELETE FROM positions WHERE symbol = $1', [symbol])
+    await migrationPool.query('UPDATE portfolio_settings SET cash = $1, updated_at = $2 WHERE id = 1', [initialSettings.cash, initialSettings.updated_at])
+    await migrate(migrationUrl!)
+    await pool.end()
+    await migrationPool.end()
+  }
+})
+
 test('真实 PostgreSQL v31 通过 Profit Protection Repository 保留计划版本', {
   skip: !migrationUrl || !applicationUrl,
   concurrency: false,
@@ -59,7 +144,7 @@ test('真实 PostgreSQL v31 通过 Profit Protection Repository 保留计划版�
   const repository = createProfitProtectionRepository(pool)
   const symbol = `R${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`.toUpperCase()
   try {
-    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
     const first = await repository.save({
       symbol, anchorPrice: 180, invalidationPrice: 162, coreRatio: 0.6,
       maxPortfolioWeight: 0.1, plannedQuantity: 5, plannedAverageCost: 180,
@@ -110,7 +195,7 @@ test('真实 PostgreSQL v31 通过 Tracking Repository 管理自选 CRUD', {
   const tracking = createTrackingRepository(pool)
   const symbol = `W${crypto.randomUUID().replaceAll('-', '').slice(0, 8)}`.toUpperCase()
   try {
-    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
     const added = await tracking.addWatchlist({
       symbol: symbol.toLowerCase(), note: '观察财报', createdAt: '2026-08-30T01:00:00.000Z',
     })
@@ -915,7 +1000,7 @@ test('真实 PostgreSQL v21 经当前迁移将未终态模型请求封存为 out
     assert.deepEqual(lifecycle?.modelAttempts[0]?.usage, {
       input: null, cacheRead: null, cacheWrite: null, output: null, total: null,
     })
-    assert.deepEqual(await checkSchema(appPool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(appPool), { status: 'ok', version: schemaVersion })
   } finally {
     await removeResearchFixture(appPool, analysisId)
     await migrationPool.query(
@@ -953,7 +1038,7 @@ test('真实 PostgreSQL v22 接受技术面 Tool Projection 角色', {
       createdAt: '2026-08-14T00:00:01.000Z',
     })
     assert.equal(projection.role, 'technical')
-    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
   } finally {
     const cleanup = createPool(migrationUrl!)
     await cleanup.query('DELETE FROM analyses WHERE id = $1', [analysisId])
@@ -2059,7 +2144,7 @@ test('真实 PostgreSQL migration 幂等且 application role 没有 DDL 权限',
   await migrate(migrationUrl!)
 
   const pool = createPool(applicationUrl!)
-  assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+  assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
   const privileges = await pool.query<{ can_create: boolean; can_temp: boolean }>(
     `SELECT has_schema_privilege(current_user, 'public', 'CREATE') AS can_create,
             has_database_privilege(current_user, current_database(), 'TEMP') AS can_temp`,
@@ -2116,7 +2201,7 @@ test('真实 PostgreSQL migration receipt 为空时按 max=0 升级', {
     )
     await pool.query('DELETE FROM product_schema_migrations')
     await migrate(migrationUrl!)
-    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
     assert.deepEqual((await pool.query<{ sequence: number; provenance: string }>(
       `SELECT sequence, provenance FROM tool_event_migration_provenance WHERE session_id = $1`,
       [sessionId],
@@ -2183,17 +2268,17 @@ test('真实 PostgreSQL 拒绝未来 schema 且不修改数据库', {
   })
   try {
     await pool.query('DROP TABLE tool_event_migration_provenance')
-    await pool.query('INSERT INTO product_schema_migrations (version) VALUES (33)')
+    await pool.query('INSERT INTO product_schema_migrations (version) VALUES ($1)', [schemaVersion + 1])
     const before = await fingerprint()
 
     await assert.rejects(
       migrate(migrationUrl!),
-      /product_schema_future_version_unsupported:33/,
+      new RegExp(`product_schema_future_version_unsupported:${schemaVersion + 1}`),
     )
 
     assert.deepEqual(await fingerprint(), before)
   } finally {
-    await pool.query('DELETE FROM product_schema_migrations WHERE version = 33')
+    await pool.query('DELETE FROM product_schema_migrations WHERE version = $1', [schemaVersion + 1])
     await migrate(migrationUrl!)
     await pool.end()
   }
@@ -2243,7 +2328,7 @@ test('真实 PostgreSQL v12 无 Tool Batch 的历史工具事件原样升级到 
 
     await migrate(migrationUrl!)
 
-    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: 32 })
+    assert.deepEqual(await checkSchema(pool), { status: 'ok', version: schemaVersion })
     assert.deepEqual((await pool.query<{ sequence: number; provenance: string }>(
       `SELECT sequence, provenance FROM tool_event_migration_provenance
        WHERE session_id = $1 ORDER BY sequence`, [sessionId],

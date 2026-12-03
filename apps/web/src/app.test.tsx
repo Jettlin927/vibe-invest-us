@@ -7,6 +7,7 @@ import userEvent from '@testing-library/user-event'
 import { defaultRuntimeSettings } from '@vibe-invest/contracts'
 
 import { App } from './app.js'
+import type { PortfolioOverview } from './types.js'
 
 function setupDom() {
   const dom = new JSDOM('<!doctype html><html><body></body></html>', { url: 'http://localhost' })
@@ -113,6 +114,178 @@ test('持仓模块独立折叠并记住选择，权益曲线保留全部点而�
   assert.ok(view.getByRole('button', { name: '记录买入' }))
 })
 
+test('本金保存失败保留输入，重试与修改清除后在重新打开时恢复', async () => {
+  setupDom()
+  let portfolio: PortfolioOverview = portfolioResponse([], 1000)
+  let failSave = true
+  const writes: Array<{ url: string; body: unknown }> = []
+  const snapshots = ['2026-09-04', '2026-09-03'].map((marketDay) => ({
+    marketDay, observedAt: `${marketDay}T20:00:00Z`, totalEquity: 900, totalMarketValue: 0, cash: 900,
+    dailyChange: 0, dailyReturn: 0, pricedCount: 0, holdingsCount: 0, afterClose: true,
+  }))
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url === '/api/portfolio/principal' && init?.method === 'PUT') {
+      const body = JSON.parse(String(init.body)) as { principal: number | null }
+      writes.push({ url, body })
+      if (failSave) return Response.json({ error: 'unavailable' }, { status: 503 })
+      portfolio = {
+        ...portfolio, principal: body.principal,
+        recovery: body.principal === 2000 ? { shortfall: 1000, requiredReturn: 1 }
+          : body.principal === 3000 ? { shortfall: 2000, requiredReturn: 2 } : null,
+      }
+      return Response.json(portfolio)
+    }
+    if (url === '/api/settings') return Response.json(settingsResponse())
+    if (url === '/api/portfolio/stored' || url === '/api/portfolio') return Response.json(portfolio)
+    if (url === '/api/portfolio/history?limit=30') return Response.json({ currency: 'USD', snapshots })
+    if (url === '/api/research') return Response.json({ records: [] })
+    return Response.json({ events: [], threads: [] })
+  }
+  let view = render(<App />)
+  const user = userEvent.setup({ document: window.document })
+  await user.click(view.getByRole('button', { name: '我的持仓' }))
+  await user.click(await view.findByRole('button', { name: '设置本金' }))
+  let dialog = within(view.getByRole('dialog', { name: '设置本金' }))
+  const amount = dialog.getByLabelText('账户本金（USD）') as HTMLInputElement
+  await user.type(amount, '2000')
+  await user.click(dialog.getByRole('button', { name: '保存本金' }))
+  await dialog.findByRole('alert')
+  assert.equal(amount.value, '2000')
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  failSave = false
+  await user.click(dialog.getByRole('button', { name: '保存本金' }))
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null))
+  assert.deepEqual(writes, Array(2).fill({ url: '/api/portfolio/principal', body: { principal: 2000 } }))
+  const progress = within(view.getByRole('group', { name: '回本进度' }))
+  assert.ok(progress.getByText('本金线'))
+  assert.ok(progress.getByText('US$2,000.00'))
+  assert.ok(progress.getByText('距回本还差'))
+  assert.ok(progress.getByText('US$1,000.00'))
+  assert.ok(progress.getByText('回本所需涨幅'))
+  assert.ok(progress.getByText('100.0%'))
+  assert.ok(await view.findByRole('img', { name: '组合权益历史，共 2 个观测点；本金线 US$2,000.00' }))
+
+  view.unmount()
+  view = render(<App />)
+  await user.click(view.getByRole('button', { name: '我的持仓' }))
+  await view.findByRole('group', { name: '回本进度' })
+  await user.click(view.getByRole('button', { name: '修改本金' }))
+  dialog = within(view.getByRole('dialog', { name: '修改本金' }))
+  assert.equal((dialog.getByLabelText('账户本金（USD）') as HTMLInputElement).value, '2000')
+  await user.clear(dialog.getByLabelText('账户本金（USD）'))
+  await user.type(dialog.getByLabelText('账户本金（USD）'), '3000')
+  await user.click(dialog.getByRole('button', { name: '保存本金' }))
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null))
+  assert.ok(within(view.getByRole('group', { name: '回本进度' })).getByText('200.0%'))
+  assert.ok(await view.findByRole('img', { name: /本金线 US\$3,000\.00/ }))
+  await user.click(view.getByRole('button', { name: '修改本金' }))
+  await user.click(within(view.getByRole('dialog')).getByRole('button', { name: '清除本金' }))
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null))
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  assert.ok(await view.findByRole('img', { name: '组合权益历史，共 2 个观测点' }))
+  assert.deepEqual(writes.slice(2), [
+    { url: '/api/portfolio/principal', body: { principal: 3000 } },
+    { url: '/api/portfolio/principal', body: { principal: null } },
+  ])
+  view.unmount()
+  view = render(<App />)
+  await user.click(view.getByRole('button', { name: '我的持仓' }))
+  assert.ok(await view.findByRole('button', { name: '设置本金' }))
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+})
+
+test('本金保存后采用完整写入投影，迟到行情与读取失败不丢失新本金且行情缺失时隐藏进度', async () => {
+  setupDom()
+  let portfolio: PortfolioOverview = portfolioResponse([], 1000)
+  let failReads = false
+  let finishOldGet!: (response: Response) => void
+  const oldGet = new Promise<Response>((resolve) => { finishOldGet = resolve })
+  globalThis.fetch = async (input, init) => {
+    const url = String(input)
+    if (url === '/api/portfolio/principal' && init?.method === 'PUT') {
+      const { principal } = JSON.parse(String(init.body)) as { principal: number }
+      portfolio = principal === 2000
+        ? { ...portfolioResponse([], 1000), principal, recovery: { shortfall: 1000, requiredReturn: 1 } }
+        : { ...storedPortfolioResponse([{ symbol: 'NVDA', quantity: 1, averageCost: 100 }], 1000), principal }
+      failReads = true
+      return Response.json(portfolio)
+    }
+    if (url === '/api/settings') return Response.json(settingsResponse())
+    if (url === '/api/portfolio' && !failReads) return oldGet
+    if (url === '/api/portfolio/stored' || url === '/api/portfolio' || url === '/api/portfolio?refresh=1') {
+      return failReads ? Response.json({ error: 'unavailable' }, { status: 503 }) : Response.json(portfolio)
+    }
+    if (url === '/api/research') return Response.json({ records: [] })
+    return Response.json({ snapshots: [], events: [], threads: [] })
+  }
+  const view = render(<App />)
+  const user = userEvent.setup({ document: window.document })
+  await user.click(view.getByRole('button', { name: '我的持仓' }))
+  await user.click(await view.findByRole('button', { name: '设置本金' }))
+  let dialog = within(view.getByRole('dialog'))
+  await user.type(dialog.getByLabelText('账户本金（USD）'), '2000')
+  await user.click(dialog.getByRole('button', { name: '保存本金' }))
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null))
+  let progress = within(view.getByRole('group', { name: '回本进度' }))
+  assert.ok(progress.getByText('US$2,000.00'))
+  assert.ok(progress.getByText('US$1,000.00'))
+  assert.ok(progress.getByText('100.0%'))
+  await act(async () => { finishOldGet(Response.json(portfolioResponse([], 1000))) })
+  assert.ok(within(view.getByRole('group', { name: '回本进度' })).getByText('US$2,000.00'))
+  await user.click(view.getByRole('button', { name: '刷新行情' }))
+  await view.findByText('组合行情刷新失败')
+  progress = within(view.getByRole('group', { name: '回本进度' }))
+  assert.ok(progress.getByText('US$2,000.00'))
+  assert.ok(progress.getByText('100.0%'))
+
+  await user.click(view.getByRole('button', { name: '修改本金' }))
+  dialog = within(view.getByRole('dialog'))
+  await user.clear(dialog.getByLabelText('账户本金（USD）'))
+  await user.type(dialog.getByLabelText('账户本金（USD）'), '2500')
+  await user.click(dialog.getByRole('button', { name: '保存本金' }))
+  await waitFor(() => assert.equal(view.queryByRole('dialog'), null))
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  await view.findByText('1 项行情缺失，组合汇总已关闭。')
+  await user.click(view.getByRole('button', { name: '修改本金' }))
+  assert.equal((within(view.getByRole('dialog')).getByLabelText('账户本金（USD）') as HTMLInputElement).value, '2500')
+})
+
+test('当前总值达到本金或行情缺失时隐藏回本进度与本金参考线', async () => {
+  setupDom()
+  let portfolio: PortfolioOverview = { ...portfolioResponse([], 500), principal: 500 }
+  const snapshots = ['2026-09-04', '2026-09-03'].map((marketDay) => ({
+    marketDay, observedAt: `${marketDay}T20:00:00Z`, totalEquity: 400, totalMarketValue: 0, cash: 400,
+    dailyChange: 0, dailyReturn: 0, pricedCount: 0, holdingsCount: 0, afterClose: true,
+  }))
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url === '/api/settings') return Response.json(settingsResponse())
+    if (url === '/api/portfolio/stored' || url === '/api/portfolio' || url === '/api/portfolio?refresh=1') return Response.json(portfolio)
+    if (url === '/api/portfolio/history?limit=30') return Response.json({ currency: 'USD', snapshots })
+    if (url === '/api/research') return Response.json({ records: [] })
+    return Response.json({ events: [], threads: [] })
+  }
+  const view = render(<App />)
+  const user = userEvent.setup({ document: window.document })
+  await user.click(view.getByRole('button', { name: '我的持仓' }))
+  await view.findByRole('img', { name: '组合权益历史，共 2 个观测点' })
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  assert.equal(view.queryByRole('img', { name: /本金线/ }), null)
+
+  portfolio = { ...portfolioResponse([], 600), principal: 500 }
+  await user.click(view.getByRole('button', { name: '刷新行情' }))
+  await view.findAllByText('US$600.00')
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  assert.equal(view.queryByRole('img', { name: /本金线/ }), null)
+
+  portfolio = { ...storedPortfolioResponse([{ symbol: 'NVDA', quantity: 1, averageCost: 100 }], 100), principal: 500 }
+  await user.click(view.getByRole('button', { name: '刷新行情' }))
+  await view.findByText('1 项行情缺失，组合汇总已关闭。')
+  assert.equal(view.queryByRole('group', { name: '回本进度' }), null)
+  assert.equal(view.queryByRole('img', { name: /本金线/ }), null)
+})
+
 test('记录新标的买入直接扣现金，失败保留输入且取消不记账', async () => {
   setupDom()
   let portfolio = portfolioResponse([], 500)
@@ -164,6 +337,7 @@ function portfolioResponse(positions: Array<{ symbol: string; quantity: number; 
   const totalEquity = totalMarketValue + cash
   return {
     cash, totalCost: totalMarketValue, totalMarketValue, totalEquity,
+    principal: null, recovery: null,
     totalUnrealizedProfitLoss: 0, totalUnrealizedReturn: 0,
     pricedPositionCount: detailed.length, unpricedPositionCount: 0,
     positions: detailed.map((position) => ({ ...position, portfolioWeight: totalEquity ? position.marketValue / totalEquity : 0 })),
@@ -179,6 +353,7 @@ function storedPortfolioResponse(positions: Array<{ symbol: string; quantity: nu
   const totalCost = detailed.reduce((sum, position) => sum + position.costAmount, 0)
   return {
     cash, totalCost,
+    principal: null, recovery: null,
     totalMarketValue: detailed.length ? null : 0,
     totalEquity: detailed.length ? null : cash,
     totalUnrealizedProfitLoss: detailed.length ? null : 0,
@@ -858,6 +1033,7 @@ test('持仓页展示现金、盈亏和仓位，并能减仓后把卖出所得�
   setupDom()
   let portfolio = {
     cash: 500, totalCost: 1000, totalMarketValue: 1250, totalEquity: 1750,
+    principal: null, recovery: null,
     totalUnrealizedProfitLoss: 250, totalUnrealizedReturn: .25,
     pricedPositionCount: 1, unpricedPositionCount: 0,
     positions: [{
@@ -1223,6 +1399,7 @@ test('持仓页可以加仓，买入花费从现金扣减并记入调仓账本',
   setupDom()
   let portfolio = {
     cash: 2000, totalCost: 1000, totalMarketValue: 1200, totalEquity: 3200,
+    principal: null, recovery: null,
     totalUnrealizedProfitLoss: 200, totalUnrealizedReturn: .2,
     pricedPositionCount: 1, unpricedPositionCount: 0,
     positions: [{

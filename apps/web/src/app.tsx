@@ -276,6 +276,25 @@ export function App() {
     if (!response.ok) { setError('现金保存失败'); return }
     await loadPortfolio()
   }
+  async function savePrincipal(principal: number | null) {
+    try {
+      const response = await productApi.portfolio.setPrincipal(principal)
+      if (!response.ok) return false
+      const value: unknown = await response.json()
+      if (!isPortfolioOverview(value) || value.principal !== principal) return false
+      // 保存返回完整投影；丢弃保存前的在途行情，避免它覆盖新本金。
+      portfolioLoadGeneration.current += 1
+      setPortfolio(value)
+      setPositions(value.positions.map(({ symbol, quantity, averageCost }) => ({ symbol, quantity, averageCost })))
+      setPortfolioLoaded(true)
+      setPortfolioLoadFailed(false)
+      setPortfolioRefreshing(false)
+      setError((current) => current === '组合行情刷新失败' ? '' : current)
+      return true
+    } catch {
+      return false
+    }
+  }
   async function buyPosition(symbol: string, quantity: number, price: number) {
     const response = await productApi.portfolio.buy(symbol, { quantity, price })
     if (!response.ok) {
@@ -703,7 +722,7 @@ export function App() {
     {page === 'analysis' && <AnalysisPage symbol={analysisSymbol} setSymbol={setAnalysisSymbol} status={analysisStatus} stages={analysisStages} active={analysisSubmitting || Boolean(activeAnalysisId)} onStart={startAnalysis} onCancel={cancelAnalysis} health={health} modelConfigured={modelConfigured} records={records} onOpen={async (id) => { await openResearch(id); navigate('research') }} />}
     {page === 'research' && <ResearchPage records={records} record={selectedResearch} onOpen={openResearch} onOpenTrace={openResearchTrace} onUpdate={updateResearch} onDelete={removeResearch} deleting={deletingResearchId === selectedResearch?.id} onResume={resumeResearch} onFollowUp={sendFollowUp} onReanalyze={reanalyzeResearch} freshnessDays={runtimeSettings?.current.values.reportFreshnessDays ?? null} onContinue={() => { if (!selectedResearch) return; setSelectedConversation(null); setConversationEvents([]); setConversationBusy(false); setConversationDraft(`继续研究 ${selectedResearch.symbol}：${selectedResearch.report?.title ?? '已有研究'}\n来源研究 ID：${selectedResearch.id}\n${selectedResearch.selectedReportVersion ? `来源报告版本 ID：${selectedResearch.selectedReportVersion.id}\n` : ''}来源：[查看原研究](/research/${encodeURIComponent(selectedResearch.id)}${selectedResearch.selectedReportVersion ? `?reportVersionId=${encodeURIComponent(selectedResearch.selectedReportVersion.id)}` : ''})\n请先读取这份已有研究，再回答我的补充问题：`); navigate('conversation') }} continueDisabled={conversationBusy || Boolean(selectedConversation && ['queued', 'running'].includes(selectedConversation.status))} />}
     {page === 'conversation' && <ConversationPage initialMessage={conversationDraft} threads={conversationThreads} thread={selectedConversation} events={conversationEvents} busy={conversationBusy} onOpen={openConversation} onNew={() => { setConversationDraft(''); setSelectedConversation(null); setConversationEvents([]); setConversationBusy(false) }} onCreate={startConversation} onSend={sendConversationMessage} onCancel={cancelConversation} />}
-    {page === 'portfolio' && <PortfolioPage portfolio={portfolio} history={portfolioHistory} events={portfolioEvents} protection={profitProtection} loaded={portfolioLoaded} loadFailed={portfolioLoadFailed} refreshing={portfolioRefreshing} onRefreshQuotes={(automatic) => loadPortfolio({ quotesOnly: true, automatic })} onSave={savePosition} onSaveCash={saveCash} onBuy={buyPosition} onReduce={reducePosition} onSaveProtection={saveProfitProtectionPlan} onAcknowledgeProtection={acknowledgeProfitProtectionTrigger} onDelete={removePosition} />}
+    {page === 'portfolio' && <PortfolioPage portfolio={portfolio} history={portfolioHistory} events={portfolioEvents} protection={profitProtection} loaded={portfolioLoaded} loadFailed={portfolioLoadFailed} refreshing={portfolioRefreshing} onRefreshQuotes={(automatic) => loadPortfolio({ quotesOnly: true, automatic })} onSave={savePosition} onSaveCash={saveCash} onSavePrincipal={savePrincipal} onBuy={buyPosition} onReduce={reducePosition} onSaveProtection={saveProfitProtectionPlan} onAcknowledgeProtection={acknowledgeProfitProtectionTrigger} onDelete={removePosition} />}
     {page === 'workbench' && <WorkbenchPage pageId={workbenchPageId} onOpen={(id) => { setWorkbenchPageId(id); window.history.pushState(null, '', id ? `/workbench/${encodeURIComponent(id)}` : '/workbench') }} />}
     {page === 'settings' && <SettingsPage health={health} modelConfigured={modelConfigured} settings={runtimeSettings} onReload={loadSettings} />}
     </>}

@@ -468,7 +468,12 @@ export function AllocationDonut({ segments, label }: { segments: Array<{ label: 
   return <canvas ref={canvasRef} className="v-donut-canvas" role="img" aria-label={label} />
 }
 
-export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot[]; label: string }) {
+export function EquityCurve({ points, label, principal }: {
+  points: PortfolioEquitySnapshot[]
+  label: string
+  principal?: number | null
+}) {
+  const principalValue = typeof principal === 'number' && Number.isFinite(principal) && principal > 0 ? principal : null
   const render = useCallback<Renderer>((ctx, size, state) => {
     const { width, height } = size
     if (points.length < 2) return
@@ -476,10 +481,11 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
     const surface = token('--v-surface-strong', '#ffffff')
     const muted = token('--v-ink-muted', '#675e51')
     const values = points.map((item) => item.totalEquity)
+    if (principalValue !== null) values.push(principalValue)
     const min = Math.min(...values)
     const max = Math.max(...values)
     const range = max - min || Math.max(max * .02, 1)
-    const pad = { left: 4, right: 84, top: 24, bottom: 26 }
+    const pad = { left: 4, right: 84, top: principalValue === null ? 24 : 48, bottom: 26 }
     const plotWidth = width - pad.left - pad.right
     const plotHeight = height - pad.top - pad.bottom
     const stepX = plotWidth / Math.max(points.length - 1, 1)
@@ -502,6 +508,9 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
     ctx.closePath()
     ctx.fillStyle = gradient
     ctx.fill()
+    if (principalValue !== null) {
+      hairline(ctx, pad.left, y(principalValue), width - pad.right, y(principalValue), token('--v-viz-4', '#3f6472'), [5, 4])
+    }
     ctx.beginPath()
     visible.forEach((item, index) => index ? ctx.lineTo(x(index), y(item.totalEquity)) : ctx.moveTo(x(index), y(item.totalEquity)))
     ctx.strokeStyle = accent
@@ -509,6 +518,12 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
     ctx.lineJoin = 'round'
     ctx.lineCap = 'round'
     ctx.stroke()
+
+    if (principalValue !== null) {
+      ctx.fillStyle = token('--v-viz-4', '#3f6472')
+      ctx.font = '660 11px Inter, system-ui'
+      ctx.fillText(`本金线 · ${formatMoney(principalValue)}`, pad.left + 4, y(principalValue) - 10, plotWidth - 8)
+    }
 
     const hover = state.hover
     if (hover !== null && hover >= 0 && hover < points.length) {
@@ -521,7 +536,7 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
       ctx.strokeStyle = surface
       ctx.lineWidth = 2
       ctx.stroke()
-      chip(ctx, Math.min(Math.max(x(hover), 62), width - 62), pad.top - 10, `${item.marketDay.slice(5)} · ${formatMoney(item.totalEquity)}`, {
+      chip(ctx, Math.min(Math.max(x(hover), 62), width - 62), principalValue === null ? pad.top - 10 : 14, `${item.marketDay.slice(5)} · ${formatMoney(item.totalEquity)}`, {
         background: token('--v-ink', '#1c1813'), color: surface,
       })
     }
@@ -538,14 +553,14 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
     }
     ctx.font = '500 11px Inter, system-ui'
     ctx.fillStyle = muted
-    ctx.fillText(formatMoney(max), width - pad.right + 10, pad.top + 4)
-    ctx.fillText(formatMoney(min), width - pad.right + 10, pad.top + plotHeight)
+    ctx.fillText(formatMoney(max), width - pad.right + 10, pad.top + 4, pad.right - 14)
+    ctx.fillText(formatMoney(min), width - pad.right + 10, pad.top + plotHeight, pad.right - 14)
     ctx.textAlign = 'right'
     ctx.fillStyle = token('--v-ink', '#1c1813')
     ctx.font = '660 12px Inter, system-ui'
     ctx.fillText(formatMoney(latest.totalEquity), width - pad.right + 74, pad.top + plotHeight / 2)
     ctx.textAlign = 'left'
-  }, [points.map((item) => `${item.marketDay}:${item.totalEquity}`).join('|')])
+  }, [points.map((item) => `${item.marketDay}:${item.totalEquity}`).join('|'), principalValue])
 
   const hitTest = useCallback((clientX: number, width: number) => {
     if (points.length < 2) return null
@@ -556,10 +571,10 @@ export function EquityCurve({ points, label }: { points: PortfolioEquitySnapshot
 
   const canvasRef = useChart(render, {
     height: 244,
-    deps: [points.map((item) => `${item.marketDay}:${item.totalEquity}`).join('|')],
+    deps: [points.map((item) => `${item.marketDay}:${item.totalEquity}`).join('|'), principalValue],
     hitTest,
   })
-  return <canvas ref={canvasRef} role="img" aria-label={label} />
+  return <canvas ref={canvasRef} role="img" aria-label={principalValue === null ? label : `${label}；本金线 ${formatMoney(principalValue)}`} />
 }
 
 export { formatPercent, formatCompact, formatMaybeNumber }

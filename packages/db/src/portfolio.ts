@@ -229,6 +229,21 @@ export function createPortfolioRepository(pool: Pool) {
       )
       return Number(result.rows[0]?.cash ?? 0)
     },
+    async principal(): Promise<number | null> {
+      const result = await pool.query<{ principal: string | null }>(
+        'SELECT principal::text FROM portfolio_settings WHERE id = $1',
+        [1],
+      )
+      const principal = result.rows[0]?.principal
+      return principal == null ? null : Number(principal)
+    },
+    async setPrincipal(principal: number | null) {
+      await pool.query(
+        'UPDATE portfolio_settings SET principal = $1, updated_at = $2 WHERE id = $3',
+        [principal === null ? null : String(principal), new Date().toISOString(), 1],
+      )
+      return principal
+    },
     // 买入（加仓）：同一事务内追加事件、扣减现金、按加权平均更新持仓投影；现金不足时整体回滚。
     async recordBuy(symbol: string, quantity: number, price: number, note = '', operationId?: string, executionId?: string) {
       const client = await pool.connect()
