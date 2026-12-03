@@ -3,7 +3,6 @@ import { toolRegistry } from './tool-registry.js'
 export const analysisModelTools = toolRegistry.project({ role: 'main', stage: 'research' })
 export const financialSpecialistTools = toolRegistry.project({ role: 'fundamental', stage: 'research' })
 export const newsSpecialistTools = toolRegistry.project({ role: 'news', stage: 'research' })
-  .filter(({ name }) => name !== 'search_web_evidence')
 export const technicalSpecialistTools = toolRegistry.project({ role: 'technical', stage: 'research' })
 export const finalizationModelTools = toolRegistry.project({ role: 'main', stage: 'finalization' })
 // ---- 扁平模式（实验开关 agentModeFlat=1）：单 Agent 直接持有全部领域工具 ----
@@ -22,6 +21,8 @@ export const flatSubmitAnalysisReportTool = {
   },
 }
 
+export const webSearchEvidenceTool = toolRegistry.definition('search_web_evidence')!.model
+
 const SPECIALIST_LAUNCH_TOOLS = [
   'run_news_analysis', 'run_fundamental_analysis', 'run_technical_analysis',
 ]
@@ -38,12 +39,13 @@ export const flatResearchTools = dedupeByName([
   ...newsSpecialistTools,
   ...financialSpecialistTools,
   ...technicalSpecialistTools,
+  // Web Search 常驻可用：不再等既定新闻源全部不合格后才投影
+  webSearchEvidenceTool,
   flatSubmitAnalysisReportTool,
 ].filter(({ name }) => name !== 'submit_specialist_report'))
 
 export const flatFinalizationTools = [flatSubmitAnalysisReportTool]
 
-export const webSearchEvidenceTool = toolRegistry.definition('search_web_evidence')!.model
 export const conversationConditionalTools = toolRegistry.projectConversationConditional()
 export const conversationResearchTools = toolRegistry.projectConversation()
 export function conversationToolsForMessage(userMessage: string, scopeMessages: string[] = []) {

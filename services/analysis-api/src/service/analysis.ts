@@ -1620,7 +1620,7 @@ const ANALYSIS_SYSTEM_PROMPT = `你是个人美股研究助手，分析周期为
 ${ANALYSIS_PROMPT_SHARED_CLAUSES}`
 
 const ANALYSIS_SYSTEM_PROMPT_FLAT = `你是个人美股研究助手，分析周期为未来一至四周。
-你可以自主规划分析路径。建议先确认本次冻结的金融上下文；按需调用 fetch_financial_context。本次研究为扁平模式：没有独立专项 Agent，你直接承担消息面、基本面估值与技术面三个领域的研究职责，使用各领域受控工具自行取证——消息面使用 search_news_candidates、read_news_document、list_company_events（search_web_evidence 仅在既定新闻源均不合格后解锁）；基本面使用 get_financial_overview、get_financial_metric_series、get_valuation_evidence、read_filing_document、list_company_events；技术面使用 get_technical_evidence、get_price_window。可以在同一轮并行调用多个领域工具。完成研究后必须调用 submit_analysis_report 提交报告。
+你可以自主规划分析路径。建议先确认本次冻结的金融上下文；按需调用 fetch_financial_context。本次研究为扁平模式：没有独立专项 Agent，你直接承担消息面、基本面估值与技术面三个领域的研究职责，使用各领域受控工具自行取证——消息面使用 search_news_candidates、read_news_document、list_company_events，需要补充检索突发事件或监管动态时随时可用 search_web_evidence；基本面使用 get_financial_overview、get_financial_metric_series、get_valuation_evidence、read_filing_document、list_company_events；技术面使用 get_technical_evidence、get_price_window。可以在同一轮并行调用多个领域工具。完成研究后必须调用 submit_analysis_report 提交报告。
 ${ANALYSIS_PROMPT_SHARED_CLAUSES}`
 
 function sourceDegradations(context: FinancialContext) {
@@ -1872,10 +1872,6 @@ function createInitialRuntimeContext(
           { domain: 'fundamental_valuation', responsibility: '解释财务表现、估值输入与数据缺口' },
           { domain: 'technical', responsibility: '解释多周期量价与确定性技术指标' },
         ],
-        conditionalTools: [{
-          name: 'search_web_evidence',
-          unlock: '同一规范化查询的既定新闻源均不合格后自动加入工具投影；query 必须与该次 search_news_candidates 一致',
-        }],
       } : {
         specialistCapabilities: [
           { domain: 'news', responsibility: '核实消息、公司事件及相反证据' },
