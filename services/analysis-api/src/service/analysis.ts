@@ -1,5 +1,6 @@
 import { legacyReport } from '@vibe-invest/domain/report-view'
-import { assignFactAliases, factAliasRows } from './fact-aliases.js'
+import { newsDocumentUrl } from '@vibe-invest/domain/financial-data'
+import { assignFactAliases, factAliasIndexFromEvents, factAliasRows } from './fact-aliases.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type {
   AgentEvent, AgentEventRepository, AgentSession, AnalysisRepository, RuntimeSettingsRepository,
@@ -19,7 +20,7 @@ import type {
   FactQueryResult, FinancialContext, FinancialFact, PaginatedFactQueryResult,
 } from '../adapters/financial-data-client.js'
 import {
-  acquireActiveSlot, createActiveBudget, createConcurrencyGate, raceWithAbort,
+  acquireActiveSlot, createActiveBudget, createConcurrencyGate, raceWithAbort, type ActiveBudget,
 } from './runtime-policy.js'
 import {
   analysisModelTools, financialSpecialistTools, flatResearchTools, newsSpecialistTools,
@@ -262,44 +263,100 @@ export function createAnalysisService(options: {
       } : {}),
     })
   }
-  /**
-   * Stage 1：进入模型前由代码并行拉齐事实包，任何单源失败只记缺口，不阻断研究。
-   * 这套材料此前要靠模型多轮 Tool Calling 才会被拉取。
-   */
-  async function prefetchResearchFacts(symbol: string, signal: AbortSignal) {
-    const tasks: Array<{ capability: string; execute: () => Promise<{ facts?: unknown }> }> = []
-    if (options.getTechnicalEvidence) tasks.push({
-      capability: 'technical_evidence', execute: () => options.getTechnicalEvidence!(symbol, signal),
-    })
-    if (options.getFinancialOverview) tasks.push({
-      capability: 'fundamentals', execute: () => options.getFinancialOverview!(symbol, signal),
-    })
-    if (options.getValuationEvidence) tasks.push({
-      capability: 'valuation', execute: () => options.getValuationEvidence!(symbol, signal),
-    })
-    if (options.listCompanyEvents) tasks.push({
-      capability: 'official_company_events', execute: () => options.listCompanyEvents!(symbol, signal),
-    })
-    if (options.searchNewsCandidates) tasks.push({
-      capability: 'structured_news',
-      execute: () => options.searchNewsCandidates!(`${symbol} stock news earnings`, signal),
-    })
-    if (!tasks.length) return { facts: [] as Fact[], gaps: [] as unknown[] }
-    const settled = await Promise.allSettled(tasks.map(async ({ capability, execute }) => ({
-      capability, result: await execute(),
-    })))
-    const facts: Fact[] = []
+  async function prefetchResearchContext(
+    symbol: string, signal: AbortSignal, activeBudget: ActiveBudget,
+  ): Promise<FinancialContext> {
+    async function request<T>(execute: (toolSignal: AbortSignal) => Promise<T>) {
+      const owner = await acquireActiveSlot({
+        acquire: () => toolGate.acquire(signal), signal, activeBudget,
+      })
+      try {
+        if (owner.exhausted()) throw new Error('research_active_timeout')
+        return await raceWithAbort(() => execute(owner.signal), owner.signal)
+      } finally { owner.finish() }
+    }
+
+    const tasks = [
+      { capability: 'technical_evidence', execute: options.getTechnicalEvidence },
+      { capability: 'fundamentals', execute: options.getFinancialOverview },
+      { capability: 'valuation', execute: options.getValuationEvidence },
+      { capability: 'company_events', execute: options.listCompanyEvents },
+      { capability: 'structured_news', execute: options.searchNewsCandidates,
+        query: `${symbol} stock news earnings` },
+    ]
+    const [base, ...results] = await Promise.allSettled([
+      request((toolSignal) => options.fetchFinancialContext(symbol, toolSignal)),
+      ...tasks.map(({ execute, query }) => execute
+        ? request((toolSignal): Promise<FactQueryResult & { gaps?: unknown[] }> => execute(query ?? symbol, toolSignal))
+        : undefined),
+    ])
+    signal.throwIfAborted()
+
+    const context = base.status === 'fulfilled' ? base.value : { symbol, facts: [], indicators: {} }
+    const facts = new Map<string, Fact>()
     const gaps: unknown[] = []
-    for (const entry of settled) {
+    const recordGap = (capability: string, error: unknown) => {
+      gaps.push({
+        capability: 'prefetch', sourceCapability: capability,
+        reason: error instanceof Error ? error.message : String(error),
+      })
+    }
+    if (base.status === 'rejected') recordGap('financial_context', base.reason)
+
+    for (const [index, entry] of results.entries()) {
+      const { capability } = tasks[index]!
       if (entry.status === 'fulfilled') {
-        const value = entry.value.result as { facts?: unknown }
-        if (Array.isArray(value?.facts)) facts.push(...value.facts as Fact[])
-      } else {
-        const reason = entry.reason instanceof Error ? entry.reason.message : String(entry.reason)
-        gaps.push({ capability: 'prefetch', reason })
+        if (!entry.value) continue
+        const { facts: newFacts, sources = [], gaps: sourceGaps = [] } = entry.value
+        for (const fact of newFacts) if (!facts.has(fact.id)) facts.set(fact.id, fact)
+        for (const gap of sourceGaps) {
+          const value = gap as { capability?: string; reason?: string } | null
+          recordGap(value?.capability ?? capability, value?.reason ?? 'unavailable')
+        }
+        for (const source of sources) {
+          const status = source as { source?: string; status?: string; error?: string } | null
+          if (status?.status === 'failed') {
+            gaps.push({
+              capability: 'prefetch', sourceCapability: capability,
+              source: status.source, reason: status.error ?? 'unavailable',
+            })
+          }
+        }
+      } else recordGap(capability, entry.reason)
+    }
+
+    const read = options.readNewsDocument
+    if (read) {
+      const candidates = new Map<string, Fact>()
+      for (const fact of facts.values()) {
+        if (fact.type !== 'news') continue
+        const url = newsDocumentUrl(fact)
+        if (url && !candidates.has(url)) candidates.set(url, { ...fact, sourceReference: url })
+        if (candidates.size === 3) break
+      }
+      const documents = await Promise.allSettled([...candidates.values()].map((candidate) => (
+        request((toolSignal) => read(candidate, toolSignal))
+      )))
+      signal.throwIfAborted()
+      for (const entry of documents) {
+        if (entry.status === 'rejected') recordGap('news_document', entry.reason)
+        else for (const fact of entry.value.facts) if (!facts.has(fact.id)) facts.set(fact.id, fact)
       }
     }
-    return { facts, gaps }
+    const recovered = new Set<string>()
+    for (const fact of facts.values()) {
+      if (isFinancialFact(fact)) recovered.add('fundamentals')
+      if (fact.evidenceLevel === 'deterministic_valuation') recovered.add('valuation')
+    }
+    return {
+      ...context,
+      facts: [...facts.values(), ...context.facts.filter(({ id }) => !facts.has(id))],
+      gaps: [...(context.gaps ?? []).map((gap) => {
+        const value = gap as { capability?: string; reason?: string } | null
+        return value?.capability && recovered.has(value.capability)
+          ? { ...value, capability: 'prefetch', sourceCapability: value.capability } : gap
+      }), ...gaps],
+    }
   }
 
   async function get(analysisId: string) {
@@ -428,6 +485,7 @@ export function createAnalysisService(options: {
     let lifecycleStatus: AgentExecutionStatus = 'planning'
     let context: FinancialContext | undefined
     let adoptedFacts: Fact[] = []
+    let aliasIndex = assignFactAliases([])
     let terminalSnapshotBase: Record<string, unknown> = {}
     let followUpEvent: Record<string, unknown> | undefined
     const specialistOutcomes = new Map<SpecialistDomain, Record<string, unknown>>()
@@ -445,6 +503,7 @@ export function createAnalysisService(options: {
     )
     try {
       const currentLifecycle = await options.eventRepository.primaryLifecycle(analysisId)
+      aliasIndex = factAliasIndexFromEvents(currentLifecycle?.events ?? [])
       const resumeEvent = currentLifecycle?.events.findLast((event) => {
         const payload = event as Record<string, unknown>
         return payload.type === 'runtime_resume' && payload.executionId === executionId
@@ -483,52 +542,28 @@ export function createAnalysisService(options: {
             ...baseSnapshot,
             facts: followUpEvent
               ? baseSnapshot.facts
-              : (restoredResearch?.facts ?? baseSnapshot.facts) as Fact[],
+              : [...new Map([...baseSnapshot.facts, ...(restoredResearch?.facts ?? []) as Fact[]]
+                .map((fact) => [fact.id, fact])).values()],
           } : undefined
       if (restoredSnapshot) context = restoredSnapshot
       else {
         pauseProcessing()
-        const contextOwner = await acquireActiveSlot({
-          acquire: () => toolGate.acquire(executionSignal), activeBudget, signal: executionSignal,
-        })
-        try {
-          context = await raceWithAbort(
-            () => options.fetchFinancialContext(job.symbol, contextOwner.signal), contextOwner.signal,
-          )
-        } finally {
-          contextOwner.finish()
+        // 专项模式保留按需取证，避免重复拉取。
+        if (flatMode) context = await prefetchResearchContext(job.symbol, executionSignal, activeBudget)
+        else {
+          const contextOwner = await acquireActiveSlot({
+            acquire: () => toolGate.acquire(executionSignal), activeBudget, signal: executionSignal,
+          })
+          try {
+            context = await raceWithAbort(
+              () => options.fetchFinancialContext(job.symbol, contextOwner.signal), contextOwner.signal,
+            )
+          } finally { contextOwner.finish() }
         }
         resumeProcessing()
       }
       assertPolicy()
       if (!context) throw new Error('financial_context_unavailable')
-      // 预取属于新的单 Agent 流水线；专项模式仍在按需取证，避免重复拉取新闻。
-      if (!restoredSnapshot && flatMode) {
-        const prefetchOwner = await acquireActiveSlot({
-          acquire: () => toolGate.acquire(executionSignal), activeBudget, signal: executionSignal,
-        })
-        try {
-          const prefetched = await prefetchResearchFacts(job.symbol, prefetchOwner.signal)
-          if (prefetched.facts.length || prefetched.gaps.length) {
-            const known = new Set(context.facts.map(({ id }) => id))
-            context = {
-              ...context,
-              facts: [...context.facts, ...prefetched.facts.filter(({ id }) => !known.has(id))],
-              gaps: [...(Array.isArray(context.gaps) ? context.gaps : []), ...prefetched.gaps],
-            }
-          }
-        } catch (error) {
-          // 预取整体失败（如执行已中止）不应吞掉；单源失败已在内部转成缺口。
-          if (controller.signal.aborted) throw error
-          context = {
-            ...context,
-            gaps: [...(Array.isArray(context.gaps) ? context.gaps : []),
-              { capability: 'prefetch', reason: error instanceof Error ? error.message : String(error) }],
-          }
-        } finally {
-          prefetchOwner.finish()
-        }
-      }
       if (reportUpdateRequested && restoredResearch?.facts.length) {
         const refreshedFactIds = new Set(context.facts.map(({ id }) => id))
         context = {
@@ -588,7 +623,7 @@ export function createAnalysisService(options: {
         }, { snapshot, facts: context.facts })
       assertPolicy()
       const modelContext = createModelContext(snapshot)
-      const aliasIndex = assignFactAliases(modelContext.facts)
+      aliasIndex = assignFactAliases(modelContext.facts, aliasIndex)
       const factAliases = Object.fromEntries(aliasIndex.aliasToFactId)
       const runtimeContext = createInitialRuntimeContext(
         modelContext, portfolioContext, flatMode, factAliasRows(modelContext.facts, aliasIndex),
@@ -601,6 +636,10 @@ export function createAnalysisService(options: {
         (sourceExecutionId) => options.toolProjectionRepository.replay(sourceExecutionId),
       ))
       const knownFactIds = new Set(modelContext.facts.map((fact) => fact.id))
+      const mainKnownFacts = flatMode ? [
+        ...modelContext.facts,
+        ...snapshot.facts.filter(({ id }) => !knownFactIds.has(id) && aliasIndex.factIdToAlias.has(id)),
+      ] : modelContext.facts
       const reusableToolResults = reusableResults(
         previousRuntimes, knownFactIds, modelContext.facts,
         'main',
@@ -1045,7 +1084,7 @@ export function createAnalysisService(options: {
         runtimeResume,
         runtimeFollowUp,
         priorSpecialistOutcomes,
-        knownFacts: modelContext.facts,
+        knownFacts: mainKnownFacts,
         factAliases,
         refreshKnownFacts,
         onSpecialistOutcome: rememberSpecialistOutcome,
@@ -1175,7 +1214,7 @@ export function createAnalysisService(options: {
             agentMode: flatMode ? 'flat' : undefined,
             userPrompt: `研究 active time 已耗尽，请仅生成确定性受限报告。`,
             knownFacts: limitedContext.facts,
-            factAliases: Object.fromEntries(assignFactAliases(limitedContext.facts).aliasToFactId),
+            factAliases: Object.fromEntries(assignFactAliases(limitedContext.facts, aliasIndex).aliasToFactId),
             refreshKnownFacts,
             finalizationOnly: true,
             priorSpecialistOutcomes: [...specialistOutcomes].map(([domain, outcome]) => ({
@@ -1682,10 +1721,10 @@ function waitTarget(status: AgentExecutionStatus) {
 
 const ANALYSIS_PROMPT_SHARED_CLAUSES = `不得编造行情、新闻、财报、估值或持仓；所有事实判断只能引用工具结果中真实存在的事实 ID。
 每条 keyJudgments 都必须关联一个或多个事实 ID；supportingEvidence 和 contraryEvidence 也必须引用事实 ID。
-证据资格必须逐条匹配：market 只能引用 market_observation 或 verified_market；news 只能引用 verified_news 或 official_company_event；fundamental 只能引用 official_filing、reported_financial、deterministic_financial_metric 或 deterministic_valuation；technical 只能引用 deterministic_technical；operational 只能引用 runtime_observation。supportingEvidence 与 contraryEvidence 数组只能逐字复制工具结果中的精确 fact.id，禁止填写标题、指标名、数值或自然语言证据描述；没有合格事实时删除该判断并把缺口写入 gaps，不能用不合格证据硬凑。
+证据资格必须逐条匹配：market 只能引用 market_observation 或 verified_market；news 只能引用 verified_news 或 official_company_event；fundamental 只能引用 official_filing、reported_financial、deterministic_financial_metric 或 deterministic_valuation；technical 只能引用 deterministic_technical；operational 只能引用 runtime_observation。supportingEvidence 与 contraryEvidence 数组填写事实短编号或工具返回的原始 ID，禁止填写标题、指标名、数值或自然语言证据描述；没有合格事实时删除该判断并把缺口写入 gaps，不能用不合格证据硬凑。
 财报增长率、利润率、TTM、自由现金流、质量标记、技术指标与估值结果由宿主程序计算，你只负责解释，不重新计算或改写输入数字。
 必须区分“当前估值倍数”和“目标价估值方法”：目标价方法不可用不等于当前 PE 等倍数不可用。
-只有存在 unit 为 USD/share 且 status 为 available 的 deterministic_valuation 事实时才能填写 targetPrice；从同一个事实的 value 中将 method、inputs、range、asOf 原样复制，evidence 数组只能填写该 deterministic_valuation 的精确 fact.id。不得改写 method、不得把估值事实 ID 塞进 inputs、不得把输入事实 ID 塞进 evidence；不能逐字段原样复制时必须省略 targetPrice。
+只有存在 unit 为 USD/share 且 status 为 available 的 deterministic_valuation 事实时才能填写 targetPrice；从同一个事实的 value 中将 method、inputs、range、asOf 原样复制，evidence 数组填写该估值事实的短编号或原始 ID。不得改写 method、不得把估值事实 ID 塞进 inputs、不得把输入事实 ID 塞进 evidence；不能逐字段原样复制时必须省略 targetPrice。
 模型上下文中的日线是冻结快照的裁剪样本，不得据此声称数据源只有这些交易日；以 contextScope 中的数量说明裁剪范围。
 数据不足时明确写入 limitations；缺行情不得判断走势，缺财报或估值输入不得给目标价，缺新闻不得推断新闻驱动。
 追问同时提供 reportPositionContext 和 currentPositionSummary 时，必须区分报告时的历史判断与当前持仓影响。
@@ -1811,7 +1850,10 @@ function createModelContext(snapshot: FinancialContext & Record<string, unknown>
   const dailyBars = snapshot.facts.filter((fact) => fact.type === 'daily_bar')
   const news = snapshot.facts.filter((fact) => fact.type === 'news').slice(0, 8)
   const financialSummary = createFinancialSummary(snapshot.fundamentals)
-  const financialFactIds = collectFinancialFactIds(financialSummary, snapshot.facts)
+  const recoveredFinancialFacts = financialSummary ? [] : snapshot.facts.filter(isFinancialFact).slice(0, 30)
+  const financialFactIds = collectFinancialFactIds(
+    financialSummary ?? recoveredFinancialFacts.map(({ id }) => ({ factId: id })), snapshot.facts,
+  )
   const relevantFacts = snapshot.facts.filter((fact) => (
     fact.type !== 'daily_bar'
     && fact.type !== 'news'
@@ -1916,9 +1958,9 @@ function createInitialRuntimeContext(
   const unavailable = new Map((modelContext.gaps as Array<Record<string, unknown>>).flatMap((gap) => (
     typeof gap.capability === 'string' ? [[gap.capability, gap.reason ?? 'unavailable'] as const] : []
   )))
-  const capability = (name: string, available: boolean) => unavailable.has(name)
-    ? { status: 'unavailable', reason: unavailable.get(name) }
-    : { status: available ? 'available' : 'unavailable' }
+  const capability = (name: string, available: boolean) => available
+    ? { status: 'available' }
+    : { status: 'unavailable', ...(unavailable.has(name) ? { reason: unavailable.get(name) } : {}) }
   const financials = modelContext.financials as { quarters?: Array<Record<string, unknown>> } | null
   const evidenceFacts = modelContext.facts.filter((fact) => fact.type !== 'daily_bar')
   return {
@@ -1930,12 +1972,13 @@ function createInitialRuntimeContext(
       recentDailyBars: dailyBars,
       evidenceFacts,
       factAliases,
+      gaps: modelContext.gaps,
       latestFinancialPeriod: financials?.quarters?.[0]
         ? periodName(financials.quarters[0]) ?? null : null,
       capabilityStatus: {
         quote: capability('quote', Boolean(quote)),
         history: capability('history', dailyBars.length > 0),
-        fundamentals: capability('fundamentals', Boolean(modelContext.financials)),
+        fundamentals: capability('fundamentals', Boolean(modelContext.financials) || evidenceFacts.some(isFinancialFact)),
         news: capability('news', modelContext.facts.some((fact) => fact.type === 'news')),
         valuation: capability('valuation', modelContext.valuation !== null && modelContext.valuation !== undefined),
       },

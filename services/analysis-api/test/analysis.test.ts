@@ -472,23 +472,45 @@ test('创建分析立即返回标识并自动保存完成报告、快照、事�
   await app.close()
 })
 
-test('平面模式在进入模型前并行预取事实包并记录单源缺口', async () => {
+test('平面模式在并发限制内预取，保留财务恢复、新闻正文和来源缺口', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'vibe-analysis-prefetch-'))
   const calls: string[] = []
+  let active = 0
+  let peak = 0
   let capturedContext: unknown
+  async function request<T>(name: string, result: () => T) {
+    calls.push(name)
+    peak = Math.max(peak, ++active)
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      return result()
+    } finally { active -= 1 }
+  }
   const technicalFact = {
     ...fact, id: 'fact:NVDA:technical:1', type: 'technical_evidence', value: { structures: {} },
   }
-  const newsFact = {
-    ...fact, id: 'fact:NVDA:news:1', type: 'news', value: { title: 'NVDA 新产品', url: 'https://example.com/n' },
+  const reportedFact = {
+    ...fact, id: 'fact:NVDA:revenue', type: 'reported_financial',
+    value: { period: 'FY2026Q3', metric: 'revenue', value: 100 },
   }
+  const newsFacts = [1, 2, 3, 4].map((index) => ({
+    ...fact, id: 'fact:NVDA:news:' + index, type: 'news',
+    value: { title: 'NVDA 新产品', url: 'https://example.com/news/' + index },
+    sourceReference: 'https://example.com/news/' + index,
+  }))
   const app = buildApp({
     storageKey: join(dir, 'storage'),
     financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
-    fetchFinancialContext: async (symbol) => ({ symbol, facts: [fact], gaps: [], indicators: {} }),
-    getTechnicalEvidence: async () => { calls.push('technical'); return { facts: [technicalFact] } },
-    getFinancialOverview: async () => { calls.push('overview'); throw new Error('overview_down') },
-    searchNewsCandidates: async (query) => { calls.push(`news:${query}`); return { facts: [newsFact] } },
+    fetchFinancialContext: async () => request('context', () => { throw new Error('context_down') }),
+    getTechnicalEvidence: async () => request('technical', () => ({ facts: [technicalFact] })),
+    getFinancialOverview: async () => request('overview', () => ({ overview: {}, facts: [reportedFact] })),
+    searchNewsCandidates: async (query) => request('news:' + query, () => ({
+      facts: newsFacts, sources: [{ source: 'wire', status: 'failed', error: 'source_busy' }],
+    })),
+    readNewsDocument: async (candidate) => request(candidate.sourceReference, () => {
+      if (candidate.id === newsFacts[1]?.id) throw new Error('document_down')
+      return { facts: [{ ...candidate, id: candidate.id + ':doc', type: 'news_document' }] }
+    }),
     model: (() => {
       const base = fakeModel()
       return {
@@ -500,24 +522,30 @@ test('平面模式在进入模型前并行预取事实包并记录单源缺口',
       }
     })(),
   })
+  t.after(() => app.close())
   await app.ready()
   assert.equal((await app.inject({
-    method: 'PUT', url: '/api/settings', payload: { agentModeFlat: 1 },
+    method: 'PUT', url: '/api/settings', payload: { agentModeFlat: 1, toolConcurrency: 2 },
   })).statusCode, 200)
   const created = await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })
   await waitForStatus(app, created.json().analysisId, 'completed')
-  assert.deepEqual(calls.sort(), ['news:NVDA stock news earnings', 'overview', 'technical'])
+  assert.equal(peak, 2)
+  assert.deepEqual(calls.slice(0, 2), ['context', 'technical'])
+  assert.deepEqual(calls.filter((name) => name.startsWith('https:')).sort(), [
+    'https://example.com/news/1', 'https://example.com/news/2', 'https://example.com/news/3',
+  ])
 
   const serialized = JSON.stringify(capturedContext)
   assert.match(serialized, /"factAliases"/)
   assert.match(serialized, /"T1","factId":"fact:NVDA:technical:1"/)
-  assert.match(serialized, /"N1","factId":"fact:NVDA:news:1"/)
-  assert.match(serialized, /"M1","factId":"fact:NVDA:quote/)
+  assert.match(serialized, /"N1","factId":"fact:NVDA:news:1:doc"/)
+  assert.match(serialized, /"F1","factId":"fact:NVDA:revenue"/)
+  assert.match(serialized, /"fundamentals":{"status":"available"}/)
+  for (const reason of ['context_down', 'source_busy', 'document_down']) assert.ok(serialized.includes(reason))
   const exported = await app.inject({
     method: 'GET', url: `/api/research/${created.json().analysisId}/export`,
   })
-  assert.match(JSON.stringify(exported.json().snapshot.gaps), /overview_down/)
-  await app.close()
+  assert.match(JSON.stringify(exported.json().snapshot.gaps), /document_down/)
 })
 
 test('研究列表只返回阅读摘要而不携带冻结快照或审计数据', async () => {
@@ -3938,10 +3966,10 @@ test('系统指令要求先取冻结上下文、逐项引用依据并按缺口�
   assert.match(systemPrompt, /fetch_financial_context/)
   assert.match(systemPrompt, /keyJudgments/)
   assert.match(systemPrompt, /market.*market_observation.*news.*verified_news.*fundamental.*reported_financial.*technical.*deterministic_technical.*operational.*runtime_observation/)
-  assert.match(systemPrompt, /supportingEvidence.*contraryEvidence.*精确 fact\.id/)
+  assert.match(systemPrompt, /supportingEvidence.*contraryEvidence.*短编号.*原始 ID/)
   assert.match(systemPrompt, /targetPrice/)
   assert.match(systemPrompt, /deterministic_valuation.*method.*inputs.*range.*asOf.*原样复制/)
-  assert.match(systemPrompt, /evidence.*deterministic_valuation.*精确 fact\.id/)
+  assert.match(systemPrompt, /deterministic_valuation.*evidence.*短编号.*原始 ID/)
   assert.match(systemPrompt, /缺行情不得判断走势/)
   assert.match(systemPrompt, /财报增长率.*由宿主程序计算/)
   assert.match(systemPrompt, /不重新计算/)

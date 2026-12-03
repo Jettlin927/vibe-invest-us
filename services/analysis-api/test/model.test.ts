@@ -848,36 +848,48 @@ test('主 Agent 提交综合报告前刷新当前研究事实以校验专项证�
   assert.ok(events.some((event) => event.type === 'completed'))
 })
 
-test('消息面正文只接受带公开链接的事实，不再限制事实来源', async () => {
+test('消息面可用短编号读取带链接的公司事件并引用正文', async () => {
   const withoutUrl = {
     ...facts[0]!, id: 'fact:prior-news', type: 'news', evidenceLevel: 'title_only',
     sourceReference: 'company-events:2026-11-20',
   }
   const withUrl = {
     ...facts[0]!, id: 'fact:event-news', type: 'company_event', evidenceLevel: 'title_only',
-    sourceReference: 'https://example.com/event',
+    sourceReference: 'company-events:2026-11-20',
+    value: { url: 'https://example.com/event' },
   }
+  const document = { ...withUrl, id: 'fact:verified-event', type: 'news_document', evidenceLevel: 'verified_news' }
   let reads = 0
   const model = createPiModel({ fauxResponses: [
     fauxAssistantMessage(fauxToolCall('read_news_document', { factId: withoutUrl.id }), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('search_news_candidates', { query: 'NVDA' }), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('read_news_document', { factId: withUrl.id }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('list_company_events', { symbol: 'NVDA' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('read_news_document', { factId: 'E1' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage(fauxToolCall('submit_specialist_report', {
-      kind: 'specialist', domain: 'news', availability: 'partial', status: 'partial',
-      gaps: [{ capability: 'verified_news', reason: '正文不可用', impact: '无法形成关键判断' }],
-      limitations: ['正文不可用'], keyJudgments: [],
+      kind: 'specialist', domain: 'news', availability: 'available', status: 'completed',
+      gaps: [], limitations: [], keyJudgments: [{
+        type: 'news', statement: '公司事件已核实', direction: 'neutral', confidence: 'medium',
+        supportingEvidence: ['N1'], contraryEvidence: [], contraryEvidenceStatus: 'none_found',
+        invalidationConditions: ['事件取消'],
+      }],
     }), { stopReason: 'toolUse' }),
   ] })
   const events = []
   for await (const event of model.analyzeNews!({
     executionId: 'news-candidate-provenance', runtimeSettings: { ...runtimeSettings(), specialistAgentToolRounds: 3 },
     symbol: 'NVDA', systemPrompt: 'news', researchQuestion: 'question', knownFacts: [withoutUrl],
-    searchNewsCandidates: async () => ({ facts: [withUrl] }),
-    readNewsDocument: async () => { reads += 1; return { facts: [] } },
-    listCompanyEvents: async () => ({ facts: [] }), toolRuntime: createTestToolRuntime(),
+    factAliases: { E1: withUrl.id, N1: document.id },
+    searchNewsCandidates: async () => ({ facts: [] }),
+    readNewsDocument: async (candidate) => {
+      reads += 1
+      assert.equal(candidate.sourceReference, 'https://example.com/event')
+      return { facts: [document] }
+    },
+    listCompanyEvents: async () => ({ facts: [withUrl] }), toolRuntime: createTestToolRuntime(),
   })) events.push(event)
   assert.match(JSON.stringify(events), /news_document_url_missing/)
   assert.equal(reads, 1)
+  const report = events.find(({ type }) => type === 'completed')?.reportVersion?.report
+  assert.deepEqual((report?.keyJudgments as Array<{ supportingEvidence: string[] }>)[0]?.supportingEvidence, [document.id])
 })
 
 test('恢复消息专项可直接读取已校验的历史候选而无需重复搜索', async () => {
@@ -1242,18 +1254,21 @@ test('基本面 Agent 只能读取主标的估值证据并由确定性事实支�
   if (completed?.type === 'completed') assert.deepEqual(completed.reportVersion?.report, report)
 })
 
-test('消息面 Web Search 常驻可见，不再按既定来源资格动态解锁', async () => {
+test('消息面搜索保留主题、补齐短标的代码并过滤个人查询', async () => {
   const visible: string[][] = []
   const calls: string[] = []
   const model = createPiModel({ fauxResponses: [
     (context) => {
       visible.push(context.tools.map(({ name }) => name))
-      return fauxAssistantMessage(fauxToolCall('search_news_candidates', { query: 'NVDA event' }), { stopReason: 'toolUse' })
+      return fauxAssistantMessage(fauxToolCall('search_news_candidates', { query: 'semiconductor demand' }), { stopReason: 'toolUse' })
     },
     (context) => {
       visible.push(context.tools.map(({ name }) => name))
-      return fauxAssistantMessage(fauxToolCall('search_web_evidence', { query: 'NVDA event' }), { stopReason: 'toolUse' })
+      return fauxAssistantMessage(fauxToolCall('search_web_evidence', { query: '$ON semiconductor demand' }), { stopReason: 'toolUse' })
     },
+    fauxAssistantMessage(fauxToolCall('search_web_evidence', {
+      query: 'ON 持仓成本 123 美元',
+    }), { stopReason: 'toolUse' }),
     (context) => {
       visible.push(context.tools.map(({ name }) => name))
       return fauxAssistantMessage(fauxToolCall('submit_specialist_report', {
@@ -1266,22 +1281,27 @@ test('消息面 Web Search 常驻可见，不再按既定来源资格动态解�
   for await (const event of model.analyzeNews!({
     executionId: 'web-search-always-available',
     runtimeSettings: { ...runtimeSettings(), specialistAgentToolRounds: 5 },
-    symbol: 'NVDA', systemPrompt: 'news', researchQuestion: 'question', knownFacts: [],
-    searchNewsCandidates: async () => ({ facts: [], eligibility: {
-      eligible: false, normalizedQuery: 'NVDA event', reasons: [
-        { source: 'yahoo', reason: 'empty' },
-        { source: 'google-news', reason: 'title_only' },
-        { source: 'alpaca', reason: 'unavailable' },
-      ],
-    } }),
-    searchWebEvidence: async () => { calls.push('search_web_evidence'); return { facts: [] } },
+    symbol: 'ON', systemPrompt: 'news', researchQuestion: 'question', knownFacts: [],
+    searchNewsCandidates: async (query) => {
+      calls.push(query)
+      return {
+        facts: [], eligibility: {
+          eligible: false, normalizedQuery: query, reasons: [
+            { source: 'yahoo', reason: 'empty' },
+            { source: 'google-news', reason: 'title_only' },
+            { source: 'alpaca', reason: 'unavailable' },
+          ],
+        },
+      }
+    },
+    searchWebEvidence: async (query) => { calls.push(query); return { facts: [] } },
     readNewsDocument: async () => ({ facts: [] }), listCompanyEvents: async () => ({ facts: [] }),
     toolRuntime: createTestToolRuntime(),
   })) events.push(event)
 
   assert.equal(visible[0]?.includes('search_web_evidence'), true)
   assert.equal(visible[1]?.includes('search_web_evidence'), true)
-  assert.deepEqual(calls, ['search_web_evidence'])
+  assert.deepEqual(calls, ['ON semiconductor demand', '$ON semiconductor demand', 'ON 近期公司新闻 公告 事件'])
   assert.doesNotMatch(JSON.stringify(events), /tool_not_available/)
 })
 
@@ -3176,7 +3196,7 @@ test('扁平模式直接执行领域工具并提交无专项引用的综合报�
   assert.equal(completed.reportVersion?.kind, 'integrated')
 })
 
-test('扁平模式提交报告时把短编号回填为真实 fact.id', async () => {
+test('扁平模式投影预取与深挖短编号并以真实证据提交报告', async () => {
   const technicalFact = {
     id: 'fact:nvda:technical:alias', type: 'technical_evidence',
     value: {
@@ -3201,16 +3221,32 @@ test('扁平模式提交报告时把短编号回填为真实 fact.id', async () 
   void _omitStatuses; void _omitReferences
   const aliasedReport = {
     ...validReportWithoutSpecialists,
-    supportingEvidence: ['T1'], contraryEvidence: ['T1'],
+    title: 'T1',
+    supportingEvidence: ['T1', 'D1'], contraryEvidence: ['T1'],
     keyJudgments: [{
       type: 'technical', statement: 'RSI 处于中性偏强区间', direction: 'bullish',
-      confidence: 'medium', supportingEvidence: ['T1'], contraryEvidence: [],
+      confidence: 'medium', supportingEvidence: ['D1'], contraryEvidence: [],
       contraryEvidenceStatus: 'none_found', invalidationConditions: ['RSI 跌破 50'],
       affectedByMissingDomains: [],
     }],
   }
+  const newFact = { ...technicalFact, id: 'fact:nvda:technical:deep' }
   const model = createPiModel({ fauxResponses: [
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', aliasedReport), { stopReason: 'toolUse' }),
+    (context) => {
+      const input = context.messages.findLast((message) => message.role === 'user')?.content
+      assert.equal(typeof input, 'string')
+      assert.match(input as string, /"id":"T1"/)
+      assert.doesNotMatch(input as string, /fact:nvda:technical:alias/)
+      return fauxAssistantMessage(fauxToolCall('get_technical_evidence', { symbol: 'NVDA' }), { stopReason: 'toolUse' })
+    },
+    (context) => {
+      const result = context.messages.findLast((message) => message.role === 'toolResult')
+      const content = result?.content.find(({ type }) => type === 'text')
+      assert.ok(content?.type === 'text')
+      assert.equal(JSON.parse(content.text).facts[0]?.id, 'D1')
+      assert.doesNotMatch(content.text, /fact:nvda:technical:deep/)
+      return fauxAssistantMessage(fauxToolCall('submit_analysis_report', aliasedReport), { stopReason: 'toolUse' })
+    },
   ] })
   const knownFacts = [technicalFact]
   const events: ModelEvent[] = []
@@ -3218,15 +3254,24 @@ test('扁平模式提交报告时把短编号回填为真实 fact.id', async () 
     executionId: 'flat-alias-backfill', runtimeSettings: runtimeSettings({ agentModeFlat: 1 }),
     symbol: 'NVDA', systemPrompt: 'system', userPrompt: 'user', knownFacts, agentMode: 'flat',
     factAliases: { T1: technicalFact.id },
+    runtimeContext: {
+      role: 'runtime_context', generatedBy: 'product_runtime', isUserInput: false,
+      content: { evidenceFacts: knownFacts, factAliases: [{ alias: 'T1', factId: technicalFact.id }] },
+    },
     fetchFinancialContext: async () => ({ facts: knownFacts }),
+    getTechnicalEvidence: async () => ({ facts: [newFact] }),
   })) events.push(event)
   const completed = events.find((event) => event.type === 'completed')
   assert.ok(completed)
   const report = completed.reportVersion?.report as Record<string, unknown>
-  assert.deepEqual(report.supportingEvidence, [technicalFact.id])
+  assert.equal(report.title, 'T1')
+  assert.deepEqual(report.supportingEvidence, [technicalFact.id, newFact.id])
   const judgments = report.keyJudgments as Array<{ supportingEvidence: string[] }>
-  assert.deepEqual(judgments[0]?.supportingEvidence, [technicalFact.id])
-  assert.doesNotMatch(JSON.stringify(report), /"T1"/)
+  assert.deepEqual(judgments[0]?.supportingEvidence, [newFact.id])
+  const trace = events.find((event) => event.type === 'trace' && event.entry.type === 'tool_result'
+    && event.entry.name === 'get_technical_evidence')
+  assert.ok(trace?.type === 'trace' && trace.entry.type === 'tool_result')
+  assert.deepEqual(trace.entry.result.factAliases, [{ alias: 'D1', factId: newFact.id, type: newFact.type }])
 })
 
 test('扁平模式拒绝其他标的价格窗口并保留符号约束', async () => {

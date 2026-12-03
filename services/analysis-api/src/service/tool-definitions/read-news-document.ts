@@ -4,7 +4,7 @@ import type { RegisteredToolDefinition } from './types.js'
 export const readNewsDocumentDefinition: RegisteredToolDefinition = {
   model: {
     name: 'read_news_document',
-    description: '读取候选新闻的受限文档片段。factId 必须来自本次 search_news_candidates 或 search_web_evidence 返回的 facts[].id，其他 ID 会被拒绝',
+    description: '读取本次研究中带公开链接的公司事件、新闻候选或外部搜索线索的正文片段。factId 使用事实短编号或原始 ID',
     parameters: Type.Object({ factId: Type.String({ minLength: 1 }) }),
   },
   resultSchema: Type.Object({ facts: Type.Array(Type.Unknown()) }),
