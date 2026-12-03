@@ -442,3 +442,257 @@ export type ConversationRun = {
   status: AgentExecutionStatus
   created: boolean
 }
+
+/**
+ * 研报分析：分析周期决定 Prompt 与 Memo 的侧重，关注重点必须被主笔与反方显式回应。
+ * 两者都写入初始研究事件的载荷，不新增数据库列。
+ */
+export const analysisHorizons = ['1_4_weeks', '1_3_months', '6_12_months'] as const
+export type AnalysisHorizon = typeof analysisHorizons[number]
+export const defaultAnalysisHorizon: AnalysisHorizon = '1_4_weeks'
+export const focusPromptMaxLength = 500
+
+export type CreateAnalysisRequest = {
+  symbol: string
+  horizon?: AnalysisHorizon
+  focusPrompt?: string
+}
+
+export function isAnalysisHorizon(value: unknown): value is AnalysisHorizon {
+  return typeof value === 'string' && analysisHorizons.includes(value as AnalysisHorizon)
+}
+
+/**
+ * 关注重点只做去空白与长度判定；超长直接判无效，由调用方返回 400，不静默截断。
+ */
+export function parseFocusPrompt(
+  value: unknown,
+): { ok: true; focusPrompt: string | null } | { ok: false } {
+  if (value === undefined || value === null) return { ok: true, focusPrompt: null }
+  if (typeof value !== 'string') return { ok: false }
+  const trimmed = value.trim()
+  if (trimmed.length > focusPromptMaxLength) return { ok: false }
+  return { ok: true, focusPrompt: trimmed === '' ? null : trimmed }
+}
+
+export const criticSeverities = ['high', 'medium', 'low'] as const
+export type CriticSeverity = typeof criticSeverities[number]
+export const criticCategories = [
+  'missing_risk', 'weak_evidence', 'logic_gap', 'valuation_stretch', 'timing_risk', 'other',
+] as const
+export type CriticCategory = typeof criticCategories[number]
+export const criticDispositions = ['accepted', 'partially_accepted', 'rebutted'] as const
+export type CriticDisposition = typeof criticDispositions[number]
+
+/** 反方 / 风控 Critic 的结构化质疑清单，只读、基于事实包。 */
+export type CriticFinding = {
+  id: string
+  severity: CriticSeverity
+  category: CriticCategory
+  challenge: string
+  evidence: string[]
+  suggestedRevision: string
+}
+
+export type CriticReview = {
+  overallVerdict: 'pass' | 'revise'
+  summary: string
+  findings: CriticFinding[]
+}
+
+/** 主笔在 Memo 中对每条质疑的采纳或反驳。 */
+export type CriticExchange = {
+  severity: CriticSeverity
+  challenge: string
+  disposition: CriticDisposition
+  response: string
+  evidence: string[]
+}
+
+export type MemoCriticReview = {
+  summary: string
+  exchanges: CriticExchange[]
+}
+
+export const memoReportSchemaVersion = 2 as const
+
+export type MemoExecutiveSummary = {
+  title: string
+  verdict: string
+  direction: 'bullish' | 'neutral' | 'bearish'
+  confidence: 'high' | 'medium' | 'low'
+  currentPrice: number | null
+  supportLevel: number | null
+  resistanceLevel: number | null
+  valuationRange: { low: number; high: number; method: string } | null
+}
+
+export type MemoCatalyst = {
+  window: string
+  event: string
+  impact: string
+  evidence: string[]
+}
+
+export type MemoCasePoint = { point: string; evidence: string[] }
+
+export type MemoTargetPrice = {
+  method: string
+  range: { low: number; high: number }
+  asOf: string
+  inputs: string[]
+  evidence: string[]
+}
+
+export type MemoValuationTechnicals = {
+  valuationSummary: string
+  technicalSummary: string
+  targetPrice: MemoTargetPrice | null
+}
+
+export type MemoScenario = {
+  name: string
+  probabilityHint?: string
+  condition: string
+  outcome: string
+}
+
+export type MemoPositionPlaybook = {
+  personalImpact: string
+  actionPlan: string
+  conditionalSuggestion: string
+}
+
+/**
+ * 新版买方研报。schemaVersion 为 2 时前端走 Memo 视图，其余走旧版视图。
+ * 证据字段落库前已由服务端把短编号回填成真实 fact.id。
+ */
+export type MemoReportV2 = {
+  schemaVersion: typeof memoReportSchemaVersion
+  horizon: AnalysisHorizon
+  focusPrompt: string | null
+  executiveSummary: MemoExecutiveSummary
+  coreThesis: string[]
+  catalysts: MemoCatalyst[]
+  bullCase: MemoCasePoint[]
+  bearCase: MemoCasePoint[]
+  valuationAndTechnicals: MemoValuationTechnicals
+  scenarios: MemoScenario[]
+  invalidationConditions: string[]
+  positionPlaybook: MemoPositionPlaybook | null
+  criticReview: MemoCriticReview | null
+  supportingEvidence: string[]
+  contraryEvidence: string[]
+  limitations: string[]
+  title: string
+  marketState: string
+  trend: string
+}
+
+/** 反方审稿与修订定稿的四个阶段，与前端进度条一一对应。 */
+export const researchStages = ['prefetch', 'research', 'critic', 'revision'] as const
+export type ResearchStage = typeof researchStages[number]
+
+export function isMemoReportV2(value: unknown): value is MemoReportV2 {
+  if (!isRecord(value) || value.schemaVersion !== memoReportSchemaVersion) return false
+  if (!isAnalysisHorizon(value.horizon)) return false
+  if (!(value.focusPrompt === null || typeof value.focusPrompt === 'string')) return false
+  if (!isMemoExecutiveSummary(value.executiveSummary)) return false
+  if (!stringArray(value.coreThesis) || !stringArray(value.supportingEvidence)
+    || !stringArray(value.contraryEvidence) || !stringArray(value.limitations)
+    || !stringArray(value.invalidationConditions)) return false
+  if (!isRecord(value.valuationAndTechnicals)
+    || typeof value.valuationAndTechnicals.valuationSummary !== 'string'
+    || typeof value.valuationAndTechnicals.technicalSummary !== 'string') return false
+  const targetPrice = value.valuationAndTechnicals.targetPrice
+  if (!(targetPrice === null || isMemoTargetPrice(targetPrice))) return false
+  return Array.isArray(value.catalysts) && value.catalysts.every(isMemoCatalyst)
+    && Array.isArray(value.bullCase) && value.bullCase.every(isMemoCasePoint)
+    && Array.isArray(value.bearCase) && value.bearCase.every(isMemoCasePoint)
+    && Array.isArray(value.scenarios) && value.scenarios.every(isMemoScenario)
+    && (value.positionPlaybook === null || isMemoPositionPlaybook(value.positionPlaybook))
+    && (value.criticReview === null || isMemoCriticReview(value.criticReview))
+    && typeof value.title === 'string'
+    && typeof value.marketState === 'string'
+    && typeof value.trend === 'string'
+}
+
+export function isCriticReview(value: unknown): value is CriticReview {
+  if (!isRecord(value) || !(value.overallVerdict === 'pass' || value.overallVerdict === 'revise')) {
+    return false
+  }
+  if (typeof value.summary !== 'string' || !Array.isArray(value.findings)) return false
+  return value.findings.every((finding) => isRecord(finding)
+    && typeof finding.id === 'string'
+    && criticSeverities.includes(finding.severity as CriticSeverity)
+    && criticCategories.includes(finding.category as CriticCategory)
+    && typeof finding.challenge === 'string'
+    && stringArray(finding.evidence)
+    && typeof finding.suggestedRevision === 'string')
+}
+
+function isMemoExecutiveSummary(value: unknown): value is MemoExecutiveSummary {
+  if (!isRecord(value)) return false
+  return typeof value.title === 'string'
+    && typeof value.verdict === 'string'
+    && ['bullish', 'neutral', 'bearish'].includes(value.direction as string)
+    && ['high', 'medium', 'low'].includes(value.confidence as string)
+    && nullableFiniteNumber(value.currentPrice)
+    && nullableFiniteNumber(value.supportLevel)
+    && nullableFiniteNumber(value.resistanceLevel)
+    && (value.valuationRange === null || (isRecord(value.valuationRange)
+      && finiteNumber(value.valuationRange.low)
+      && finiteNumber(value.valuationRange.high)
+      && typeof value.valuationRange.method === 'string'))
+}
+
+function isMemoCatalyst(value: unknown): value is MemoCatalyst {
+  return isRecord(value)
+    && typeof value.window === 'string'
+    && typeof value.event === 'string'
+    && typeof value.impact === 'string'
+    && stringArray(value.evidence)
+}
+
+function isMemoCasePoint(value: unknown): value is MemoCasePoint {
+  return isRecord(value) && typeof value.point === 'string' && stringArray(value.evidence)
+}
+
+function isMemoTargetPrice(value: unknown): value is MemoTargetPrice {
+  if (!isRecord(value) || typeof value.method !== 'string' || typeof value.asOf !== 'string') {
+    return false
+  }
+  return isRecord(value.range) && finiteNumber(value.range.low) && finiteNumber(value.range.high)
+    && stringArray(value.inputs) && stringArray(value.evidence)
+}
+
+function isMemoScenario(value: unknown): value is MemoScenario {
+  return isRecord(value)
+    && typeof value.name === 'string'
+    && (value.probabilityHint === undefined || typeof value.probabilityHint === 'string')
+    && typeof value.condition === 'string'
+    && typeof value.outcome === 'string'
+}
+
+function isMemoPositionPlaybook(value: unknown): value is MemoPositionPlaybook {
+  return isRecord(value)
+    && typeof value.personalImpact === 'string'
+    && typeof value.actionPlan === 'string'
+    && typeof value.conditionalSuggestion === 'string'
+}
+
+function isMemoCriticReview(value: unknown): value is MemoCriticReview {
+  if (!isRecord(value) || typeof value.summary !== 'string' || !Array.isArray(value.exchanges)) {
+    return false
+  }
+  return value.exchanges.every((exchange) => isRecord(exchange)
+    && criticSeverities.includes(exchange.severity as CriticSeverity)
+    && typeof exchange.challenge === 'string'
+    && criticDispositions.includes(exchange.disposition as CriticDisposition)
+    && typeof exchange.response === 'string'
+    && stringArray(exchange.evidence))
+}
+
+function stringArray(value: unknown): value is string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === 'string')
+}
