@@ -26,7 +26,10 @@ import {
   analysisModelTools, finalizationModelTools, financialSpecialistTools, flatFinalizationTools,
   flatResearchTools, newsSpecialistTools, technicalSpecialistTools,
 } from '../tools.js'
-import { validateReportCandidate } from '@vibe-invest/domain/report-validation'
+import {
+  salvageReport, softRepairReport, validateReportCandidate,
+  type ReportValidationContext,
+} from '@vibe-invest/domain/report-validation'
 import { factAliasIndexFromRecord, resolveFactAliases } from '../fact-aliases.js'
 
 type Fact = AnalyzeInput['knownFacts'][number]
@@ -45,6 +48,21 @@ type Batch = {
 }
 
 const unavailableToolName = 'tool_not_available'
+
+
+/**
+ * 报告校验的三段式：严格校验 → 机械软修复 → 兜底落库。
+ * 只有结构性缺陷才回给模型修一次，绝不因为局部引用问题整单报废。
+ */
+function validateOrRepairReport(submitted: unknown, context: ReportValidationContext) {
+  const strict = validateReportCandidate(submitted, context)
+  if (strict.ok) return { ok: true as const, report: strict.report, repaired: false }
+  const repaired = validateReportCandidate(softRepairReport(submitted, context).report, context)
+  if (repaired.ok) return { ok: true as const, report: repaired.report, repaired: true }
+  const salvaged = validateReportCandidate(salvageReport(submitted, context), context)
+  if (salvaged.ok) return { ok: true as const, report: salvaged.report, repaired: true }
+  return { ok: false as const, errors: strict.errors }
+}
 
 export function createProjectedPiModel(options: ModelOptions = {}) {
   const modelGate = createConcurrencyGate()
@@ -478,7 +496,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               return await (async (raw: unknown) => {
                 if (input.refreshKnownFacts) rememberFacts(await input.refreshKnownFacts())
                 const submitted = resolveFactAliases(raw, aliasIndex)
-                const validation = validateReportCandidate(submitted, flatMode ? {
+                const validation = validateOrRepairReport(submitted, flatMode ? {
                   role: 'main' as const, knownFacts: [...knownFacts.values()],
                   agentMode: 'flat' as const, specialistStatuses: [], specialistReports: [],
                 } : {
@@ -500,7 +518,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
                 })
                 if (!validation.ok) {
                   reportValidationState.failures += 1
-                  if (reportValidationState.failures >= 3) reportValidationState.exhausted = true
+                  if (reportValidationState.failures >= 2) reportValidationState.exhausted = true
                   return failedReportValidation(validation.errors, submitted)
                 }
                 const report = legacyReport(validation.report)
@@ -786,12 +804,12 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           }
           if (name === 'submit_specialist_report') {
             await onStart()
-            const validation = validateReportCandidate(params, {
+            const validation = validateOrRepairReport(resolveFactAliases(params, aliasIndex), {
               role: 'news', knownFacts: [...knownFacts.values()],
             })
             if (!validation.ok) {
               validationState.failures += 1
-              if (validationState.failures >= 3) validationState.exhausted = true
+              if (validationState.failures >= 2) validationState.exhausted = true
               return failedReportValidation(validation.errors, params)
             }
             return {
@@ -942,12 +960,12 @@ async function* runStructuredSpecialist(config: {
       }
       if (name === 'submit_specialist_report') {
         await onStart()
-        const validation = validateReportCandidate(resolveFactAliases(params, aliasIndex), {
+        const validation = validateOrRepairReport(resolveFactAliases(params, aliasIndex), {
           role: config.validationRole, knownFacts: [...knownFacts.values()],
         })
         if (!validation.ok) {
           validationState.failures += 1
-          if (validationState.failures >= 3) validationState.exhausted = true
+          if (validationState.failures >= 2) validationState.exhausted = true
           return failedReportValidation(validation.errors, params)
         }
         return {

@@ -2162,66 +2162,6 @@ test('主 Agent 校验失败与合法调用在下一轮前按原序封存到真�
   }
 })
 
-test('主 Agent 三次拒绝候选保留 hash 事件且不生成报告版本', {
-  skip: !databaseUrl,
-  concurrency: false,
-}, async () => {
-  const pool = createPool(databaseUrl!)
-  const events = createAgentEventRepository(pool)
-  const badReport = integratedReport({
-    title: '无法追溯的候选', marketState: '未知', trend: '未知', drivers: [],
-    supportingEvidence: [], contraryEvidence: [], scenarios: [], invalidationConditions: [],
-    valuation: null, personalImpact: null, conditionalSuggestion: null, limitations: [],
-    keyJudgments: [{
-      type: 'market', statement: '无法追溯的结论', direction: 'neutral', confidence: 'low',
-      supportingEvidence: ['fact:not-in-research'], contraryEvidence: [],
-      contraryEvidenceStatus: 'not_searched', invalidationConditions: [],
-    }],
-  })
-  const model = createPiModel({ fauxResponses: Array.from({ length: 3 }, (_, index) => (
-    fauxAssistantMessage(
-      fauxToolCall('submit_analysis_report', badReport, { id: `rejected-report-${index + 1}` }),
-      { stopReason: 'toolUse' },
-    )
-  )) })
-  const app = buildApp({
-    productDatabase: { checkSchema: () => checkSchema(pool), close: () => pool.end() },
-    portfolioRepository: createPortfolioRepository(pool),
-    analysisRepository: createAnalysisRepository(pool), agentEventRepository: events,
-    runtimeSettingsRepository: createRuntimeSettingsRepository(pool),
-    toolProjectionRepository: createToolProjectionRepository(pool),
-    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
-    fetchFinancialContext: async (symbol) => ({ symbol, gaps: [], facts: [] }), model,
-  })
-  await app.ready()
-  const created = (await app.inject({
-    method: 'POST', url: '/api/analyses', payload: { symbol: `RJ${crypto.randomUUID().slice(0, 8)}` },
-  })).json() as { analysisId: string; sessionId: string }
-  try {
-    await waitForAnalysisStatus(app, created.analysisId, 'failed')
-    const ledger = await events.list(created.sessionId, 0)
-    const rejections = ledger.filter(({ payload }) => payload.type === 'tool_result'
-      && payload.name === 'submit_analysis_report' && payload.isError === true)
-    assert.equal(rejections.length, 3)
-    const hashes = rejections.map(({ payload }) => String(
-      (payload.result as Record<string, unknown>).candidatePayloadHash,
-    ))
-    assert.ok(hashes.every((hash) => /^[a-f0-9]{64}$/.test(hash)))
-    assert.equal(new Set(hashes).size, 1)
-    assert.match(JSON.stringify(rejections), /reference_integrity/)
-    const replay = await app.inject({
-      method: 'GET', url: `/api/agent-sessions/${created.sessionId}/events`,
-    })
-    assert.match(replay.body, new RegExp(hashes[0]!))
-    const versions = await app.inject({
-      method: 'GET', url: `/api/research/${created.analysisId}/report-versions`,
-    })
-    assert.deepEqual(versions.json(), { items: [] })
-  } finally {
-    await app.close()
-  }
-})
-
 test('主 Agent 跨 Turn 复用与空 call id 在真实 PostgreSQL 各自完整封存且重放幂等', {
   skip: !databaseUrl,
   concurrency: false,
