@@ -1,4 +1,5 @@
 import { legacyReport } from '@vibe-invest/domain/report-view'
+import { assignFactAliases, factAliasRows } from './fact-aliases.js'
 import { createHash, randomUUID } from 'node:crypto'
 import type {
   AgentEvent, AgentEventRepository, AgentSession, AnalysisRepository, RuntimeSettingsRepository,
@@ -261,6 +262,46 @@ export function createAnalysisService(options: {
       } : {}),
     })
   }
+  /**
+   * Stage 1：进入模型前由代码并行拉齐事实包，任何单源失败只记缺口，不阻断研究。
+   * 这套材料此前要靠模型多轮 Tool Calling 才会被拉取。
+   */
+  async function prefetchResearchFacts(symbol: string, signal: AbortSignal) {
+    const tasks: Array<{ capability: string; execute: () => Promise<{ facts?: unknown }> }> = []
+    if (options.getTechnicalEvidence) tasks.push({
+      capability: 'technical_evidence', execute: () => options.getTechnicalEvidence!(symbol, signal),
+    })
+    if (options.getFinancialOverview) tasks.push({
+      capability: 'fundamentals', execute: () => options.getFinancialOverview!(symbol, signal),
+    })
+    if (options.getValuationEvidence) tasks.push({
+      capability: 'valuation', execute: () => options.getValuationEvidence!(symbol, signal),
+    })
+    if (options.listCompanyEvents) tasks.push({
+      capability: 'official_company_events', execute: () => options.listCompanyEvents!(symbol, signal),
+    })
+    if (options.searchNewsCandidates) tasks.push({
+      capability: 'structured_news',
+      execute: () => options.searchNewsCandidates!(`${symbol} stock news earnings`, signal),
+    })
+    if (!tasks.length) return { facts: [] as Fact[], gaps: [] as unknown[] }
+    const settled = await Promise.allSettled(tasks.map(async ({ capability, execute }) => ({
+      capability, result: await execute(),
+    })))
+    const facts: Fact[] = []
+    const gaps: unknown[] = []
+    for (const entry of settled) {
+      if (entry.status === 'fulfilled') {
+        const value = entry.value.result as { facts?: unknown }
+        if (Array.isArray(value?.facts)) facts.push(...value.facts as Fact[])
+      } else {
+        const reason = entry.reason instanceof Error ? entry.reason.message : String(entry.reason)
+        gaps.push({ capability: 'prefetch', reason })
+      }
+    }
+    return { facts, gaps }
+  }
+
   async function get(analysisId: string) {
     await initialized
     return repository.get(analysisId)
@@ -461,6 +502,33 @@ export function createAnalysisService(options: {
       }
       assertPolicy()
       if (!context) throw new Error('financial_context_unavailable')
+      // 预取属于新的单 Agent 流水线；专项模式仍在按需取证，避免重复拉取新闻。
+      if (!restoredSnapshot && flatMode) {
+        const prefetchOwner = await acquireActiveSlot({
+          acquire: () => toolGate.acquire(executionSignal), activeBudget, signal: executionSignal,
+        })
+        try {
+          const prefetched = await prefetchResearchFacts(job.symbol, prefetchOwner.signal)
+          if (prefetched.facts.length || prefetched.gaps.length) {
+            const known = new Set(context.facts.map(({ id }) => id))
+            context = {
+              ...context,
+              facts: [...context.facts, ...prefetched.facts.filter(({ id }) => !known.has(id))],
+              gaps: [...(Array.isArray(context.gaps) ? context.gaps : []), ...prefetched.gaps],
+            }
+          }
+        } catch (error) {
+          // 预取整体失败（如执行已中止）不应吞掉；单源失败已在内部转成缺口。
+          if (controller.signal.aborted) throw error
+          context = {
+            ...context,
+            gaps: [...(Array.isArray(context.gaps) ? context.gaps : []),
+              { capability: 'prefetch', reason: error instanceof Error ? error.message : String(error) }],
+          }
+        } finally {
+          prefetchOwner.finish()
+        }
+      }
       if (reportUpdateRequested && restoredResearch?.facts.length) {
         const refreshedFactIds = new Set(context.facts.map(({ id }) => id))
         context = {
@@ -520,7 +588,11 @@ export function createAnalysisService(options: {
         }, { snapshot, facts: context.facts })
       assertPolicy()
       const modelContext = createModelContext(snapshot)
-      const runtimeContext = createInitialRuntimeContext(modelContext, portfolioContext, flatMode)
+      const aliasIndex = assignFactAliases(modelContext.facts)
+      const factAliases = Object.fromEntries(aliasIndex.aliasToFactId)
+      const runtimeContext = createInitialRuntimeContext(
+        modelContext, portfolioContext, flatMode, factAliasRows(modelContext.facts, aliasIndex),
+      )
       const previousExecutionId = typeof resumeEvent?.previousExecutionId === 'string'
         ? resumeEvent.previousExecutionId : undefined
       const sourceExecutionIds = Array.isArray(resumeEvent?.sourceExecutionIds)
@@ -890,6 +962,7 @@ export function createAnalysisService(options: {
             systemPrompt: '你是独立消息面 Agent。只使用新闻候选、新闻文档和公司事件工具；news 判断只能由 verified_news 或 official_company_event 支撑。报告的 supportingEvidence 与 contraryEvidence 数组只能逐字复制工具结果中的精确 fact.id，禁止填写标题、摘要、数值或自然语言证据描述；title_only 只能作为继续读取正文的线索，不能支撑判断。禁止个人买卖或仓位建议。',
             researchQuestion: request.researchQuestion,
             runtimeResume: specialistRecovery.get('news'), knownFacts: modelContext.facts,
+            factAliases,
             searchNewsCandidates: options.searchNewsCandidates!,
             searchWebEvidence: options.searchWebEvidence,
             readNewsDocument: options.readNewsDocument!,
@@ -918,7 +991,7 @@ export function createAnalysisService(options: {
             systemPrompt: '你是独立基本面 Agent。只使用财务概览、指标序列、Filing 和官方公司事件；fundamental 判断只能由 evidenceLevel 为 official_filing、reported_financial、deterministic_financial_metric 或 deterministic_valuation 的事实支撑，不得引用 verified_valuation_input 或 official_company_event 支撑判断。报告的 supportingEvidence 与 contraryEvidence 数组只能逐字复制工具结果中的精确 fact.id，禁止填写指标名、数值或自然语言证据描述；没有合格事实时省略该判断并写入 gaps。禁止个人买卖或仓位建议。',
             researchQuestion: request.researchQuestion,
             runtimeResume: specialistRecovery.get('fundamental_valuation'),
-            knownFacts: modelContext.facts,
+            knownFacts: modelContext.facts, factAliases,
             getFinancialOverview: options.getFinancialOverview!,
             getFinancialMetricSeries: options.getFinancialMetricSeries!,
             getValuationEvidence: options.getValuationEvidence!,
@@ -946,6 +1019,7 @@ export function createAnalysisService(options: {
             systemPrompt: '你是独立技术面 Agent。只使用宿主确定性技术证据和受控价格窗口；technical 判断的 supportingEvidence 与 contraryEvidence 都只能引用 evidenceLevel 为 deterministic_technical 的事实，不得引用 daily_bar、market_observation 或 indicators。两个数组只能逐字复制工具结果中的精确 fact.id，禁止填写指标名、数值或自然语言证据描述；技术专项报告必须省略 targetPrice。不得把模型上下文裁剪长度称为数据源总历史长度，不自行计算新指标；每项判断保留反方证据与失效条件，禁止个人买卖或仓位建议。',
             researchQuestion: request.researchQuestion,
             runtimeResume: specialistRecovery.get('technical'), knownFacts: modelContext.facts,
+            factAliases,
             getTechnicalEvidence: options.getTechnicalEvidence!,
             getPriceWindow: options.getPriceWindow!,
             signal: controller.signal, executionDeadlineSignal: specialistWallDeadline,
@@ -972,6 +1046,7 @@ export function createAnalysisService(options: {
         runtimeFollowUp,
         priorSpecialistOutcomes,
         knownFacts: modelContext.facts,
+        factAliases,
         refreshKnownFacts,
         onSpecialistOutcome: rememberSpecialistOutcome,
         fetchFinancialContext: async () => modelContext,
@@ -1100,6 +1175,7 @@ export function createAnalysisService(options: {
             agentMode: flatMode ? 'flat' : undefined,
             userPrompt: `研究 active time 已耗尽，请仅生成确定性受限报告。`,
             knownFacts: limitedContext.facts,
+            factAliases: Object.fromEntries(assignFactAliases(limitedContext.facts).aliasToFactId),
             refreshKnownFacts,
             finalizationOnly: true,
             priorSpecialistOutcomes: [...specialistOutcomes].map(([domain, outcome]) => ({
@@ -1833,7 +1909,7 @@ function specialistToolNames(domain: SpecialistDomain) {
 
 function createInitialRuntimeContext(
   modelContext: ReturnType<typeof createModelContext>, personalContext: unknown,
-  flatMode = false,
+  flatMode = false, factAliases: Array<{ alias: string; factId: string; type: string }> = [],
 ): NonNullable<AnalyzeInput['runtimeContext']> {
   const quote = modelContext.facts.find((fact) => fact.type === 'quote')
   const dailyBars = modelContext.facts.filter((fact) => fact.type === 'daily_bar')
@@ -1853,6 +1929,7 @@ function createInitialRuntimeContext(
       marketSummary: { currentPrice: typeof quote?.value === 'number' ? quote.value : null },
       recentDailyBars: dailyBars,
       evidenceFacts,
+      factAliases,
       latestFinancialPeriod: financials?.quarters?.[0]
         ? periodName(financials.quarters[0]) ?? null : null,
       capabilityStatus: {

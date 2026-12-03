@@ -472,6 +472,54 @@ test('创建分析立即返回标识并自动保存完成报告、快照、事�
   await app.close()
 })
 
+test('平面模式在进入模型前并行预取事实包并记录单源缺口', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vibe-analysis-prefetch-'))
+  const calls: string[] = []
+  let capturedContext: unknown
+  const technicalFact = {
+    ...fact, id: 'fact:NVDA:technical:1', type: 'technical_evidence', value: { structures: {} },
+  }
+  const newsFact = {
+    ...fact, id: 'fact:NVDA:news:1', type: 'news', value: { title: 'NVDA 新产品', url: 'https://example.com/n' },
+  }
+  const app = buildApp({
+    storageKey: join(dir, 'storage'),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({ symbol, facts: [fact], gaps: [], indicators: {} }),
+    getTechnicalEvidence: async () => { calls.push('technical'); return { facts: [technicalFact] } },
+    getFinancialOverview: async () => { calls.push('overview'); throw new Error('overview_down') },
+    searchNewsCandidates: async (query) => { calls.push(`news:${query}`); return { facts: [newsFact] } },
+    model: (() => {
+      const base = fakeModel()
+      return {
+        ...base,
+        async *analyze(input: Parameters<typeof base.analyze>[0]) {
+          capturedContext = input.runtimeContext
+          yield* base.analyze(input)
+        },
+      }
+    })(),
+  })
+  await app.ready()
+  assert.equal((await app.inject({
+    method: 'PUT', url: '/api/settings', payload: { agentModeFlat: 1 },
+  })).statusCode, 200)
+  const created = await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })
+  await waitForStatus(app, created.json().analysisId, 'completed')
+  assert.deepEqual(calls.sort(), ['news:NVDA stock news earnings', 'overview', 'technical'])
+
+  const serialized = JSON.stringify(capturedContext)
+  assert.match(serialized, /"factAliases"/)
+  assert.match(serialized, /"T1","factId":"fact:NVDA:technical:1"/)
+  assert.match(serialized, /"N1","factId":"fact:NVDA:news:1"/)
+  assert.match(serialized, /"M1","factId":"fact:NVDA:quote/)
+  const exported = await app.inject({
+    method: 'GET', url: `/api/research/${created.json().analysisId}/export`,
+  })
+  assert.match(JSON.stringify(exported.json().snapshot.gaps), /overview_down/)
+  await app.close()
+})
+
 test('研究列表只返回阅读摘要而不携带冻结快照或审计数据', async () => {
   const app = await makeApp(`research-list-summary-${crypto.randomUUID()}`)
   const created = (await app.inject({

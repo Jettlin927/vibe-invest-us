@@ -27,6 +27,7 @@ import {
   flatResearchTools, newsSpecialistTools, technicalSpecialistTools,
 } from '../tools.js'
 import { validateReportCandidate } from '@vibe-invest/domain/report-validation'
+import { factAliasIndexFromRecord, resolveFactAliases } from '../fact-aliases.js'
 
 type Fact = AnalyzeInput['knownFacts'][number]
 type Role = 'main' | 'fundamental' | 'news' | 'technical'
@@ -74,6 +75,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
       const queue = createAsyncQueue<ModelEvent>()
       let policyFailure: Error | undefined
       const knownFacts = new Map(input.knownFacts.map((fact) => [fact.id, fact]))
+      const aliasIndex = factAliasIndexFromRecord(input.factAliases)
       const rememberFacts = (facts: Fact[]) => {
         for (const fact of facts) knownFacts.set(fact.id, fact)
       }
@@ -473,8 +475,9 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               if (!flatMode && input.runTechnicalSpecialist && !technicalDecisionRecorded) {
                 return failed('technical_specialist_decision_required')
               }
-              return await (async (submitted: unknown) => {
+              return await (async (raw: unknown) => {
                 if (input.refreshKnownFacts) rememberFacts(await input.refreshKnownFacts())
+                const submitted = resolveFactAliases(raw, aliasIndex)
                 const validation = validateReportCandidate(submitted, flatMode ? {
                   role: 'main' as const, knownFacts: [...knownFacts.values()],
                   agentMode: 'flat' as const, specialistStatuses: [], specialistReports: [],
@@ -689,6 +692,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
       const provider = createProviderRuntime(options)
       const queue = createAsyncQueue<ModelEvent>()
       const knownFacts = new Map(input.knownFacts.map((fact) => [fact.id, fact]))
+      const aliasIndex = factAliasIndexFromRecord(input.factAliases)
       const validationState = { failures: 0, exhausted: false }
       let policyFailure: Error | undefined
       const effectiveSystemPrompt = securedSystemPrompt(input.systemPrompt)
@@ -893,6 +897,7 @@ async function* runStructuredSpecialist(config: {
   const provider = createProviderRuntime(options)
   const queue = createAsyncQueue<ModelEvent>()
   const knownFacts = new Map(input.knownFacts.map((fact) => [fact.id, fact]))
+  const aliasIndex = factAliasIndexFromRecord(input.factAliases)
   const validationState = { failures: 0, exhausted: false }
   let policyFailure: Error | undefined
   const effectiveSystemPrompt = securedSystemPrompt(input.systemPrompt)
@@ -937,7 +942,7 @@ async function* runStructuredSpecialist(config: {
       }
       if (name === 'submit_specialist_report') {
         await onStart()
-        const validation = validateReportCandidate(params, {
+        const validation = validateReportCandidate(resolveFactAliases(params, aliasIndex), {
           role: config.validationRole, knownFacts: [...knownFacts.values()],
         })
         if (!validation.ok) {
