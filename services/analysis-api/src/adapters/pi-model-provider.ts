@@ -43,7 +43,20 @@ export function createProviderRuntime(options: ModelOptions) {
   if (options.contextWindow !== undefined) model = { ...model, contextWindow: options.contextWindow }
   const streamFn: PiAgentAdapterStreamFn = (selected, context, streamOptions) => models.stream(
     selected as Model<Api>, context as never,
-    { signal: streamOptions?.signal, apiKey: options.apiKey },
+    {
+      signal: streamOptions?.signal, apiKey: options.apiKey,
+      // DeepSeek enables thinking by default and will not accept forced tool choice in that mode.
+      ...(streamOptions?.structured && options.apiProtocol === 'chat-completions'
+        && /^deepseek-(?:v4-|flash)/i.test(selected.id) ? {
+          maxTokens: 3_000,
+          onPayload: (payload: unknown) => ({
+            ...payload as Record<string, unknown>, thinking: { type: 'disabled' }, reasoning_effort: 'none',
+            ...(streamOptions.structured === 'tool'
+              ? { tool_choice: 'required' }
+              : { response_format: { type: 'json_object' } }),
+          }),
+        } : {}),
+    },
   ) as unknown as PiAgentAdapterStream
   return { model, streamFn }
 }

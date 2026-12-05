@@ -129,7 +129,6 @@ export function SettingsPage({ health, modelConfigured, settings, onReload }: Se
     <PageHead
       eyebrow="INSTANCE SETTINGS"
       title="系统设置"
-      description="普通 Runtime 设置保存在 PostgreSQL；密钥值永远不会返回浏览器。"
       actions={<button type="button" className="v-btn v-btn-quiet" disabled={submitting} onClick={() => void onReload()}>重新读取</button>}
     />
 

@@ -619,7 +619,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               const stream = await raceWithAbort(() => Promise.resolve(provider.streamFn(provider.model, {
                 systemPrompt: securedSystemPrompt(systemPrompt), messages: [userMessage(message)],
                 tools: tools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
-              }, { signal: request.signal })), request.signal)
+              }, { signal: request.signal, structured: tools.length ? 'tool' : 'json' })), request.signal)
               const finishable = finishableStream(stream, request.signal, request.finish, request.normalizeError)
               for await (const _event of finishable) { /* consume provider response */ }
               return await finishable.result()
@@ -679,7 +679,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           const checked = finalizeMemo(revised, memoInput, [...knownFacts.values()], review, limitations)
           report = memoLegacyView(checked.memo)
           reportVersion = { kind: 'integrated', report: {
-            ...checked.memo, availability: report.limitations.length ? 'partial' : 'complete',
+            ...checked.memo, availability: report.limitations.length ? 'partial' : 'available',
             gaps: checked.issues.map(({ path, rule, claim }) => ({ capability: 'report_validation', reason: rule, path, rule, claim })),
           } }
         }
@@ -1506,7 +1506,10 @@ async function runProjectedAgent(config: {
         })
         const stream = await raceWithAbort(() => Promise.resolve(config.provider.streamFn(model, {
           ...context, tools: visibleTools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
-        }, { ...streamOptions, signal: request.signal })), request.signal)
+        }, {
+          ...streamOptions, signal: request.signal,
+          ...(stage === 'finalization' && config.finalizationPrompt ? { structured: 'tool' as const } : {}),
+        })), request.signal)
         return finishableStream(stream, request.signal, request.finish, (error) => {
           const normalized = request.normalizeError(error)
           if (normalized instanceof Error && isPolicyFailure(normalized)) {

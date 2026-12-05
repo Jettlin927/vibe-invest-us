@@ -67,7 +67,6 @@ export function PortfolioPage({
   const head = <PageHead
     eyebrow="PRIVATE PORTFOLIO"
     title="我的持仓"
-    description="现金、持仓市值和盈亏共同构成你的组合语境；行情缺失时不猜测组合总值。"
     actions={<>
       <button className="v-btn" aria-label="刷新行情" title={quoteFreshnessTitle(portfolio.quotes)} disabled={refreshing || !loaded} onClick={() => void onRefreshQuotes()}>
         {refreshing ? '刷新中…' : '刷新行情'}

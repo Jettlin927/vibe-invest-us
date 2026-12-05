@@ -52,7 +52,6 @@ export function TrackingPage({
     <PageHead
       eyebrow="WATCHLIST TRACKING"
       title="追踪真正发生的变化"
-      description="先用确定性规则筛出技术面、基本面与消息面的新变化，再决定是否交给 AI 深入研究。"
       actions={<>
         <Chip tone={supported ? 'ok' : 'warn'}>{supported ? '追踪服务可用' : '追踪服务不可用'}</Chip>
         <button
