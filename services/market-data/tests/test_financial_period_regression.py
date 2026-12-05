@@ -1,3 +1,5 @@
+import json
+from pathlib import Path
 from random import Random
 
 from app.domain.financials import build_financials
@@ -45,9 +47,6 @@ def test_missing_intermediate_ytd_cannot_be_used_to_guess_a_quarter():
     assert any(gap["reason"] == "period_scope_ambiguous" for gap in result["gaps"])
 
 def test_real_nvda_snapshot_has_discrete_cash_flow_positive_shares_and_fcf():
-    import json
-    from pathlib import Path
-
     path = Path(__file__).with_name("fixtures") / "nvda-2026-12-03.json"
     snapshot = json.loads(path.read_text(encoding="utf-8"))
     gaap = snapshot["companyfacts"]
@@ -114,7 +113,10 @@ def test_expected_ant_history_shortage_and_news_http_error_are_successful_gaps(m
 
     monkeypatch.setattr("app.service.financial_data.build_sources", lambda *_: [NewListingHistory()])
     client = TestClient(app, raise_server_exceptions=False)
-    result = client.post("/v1/technical-evidence", params={"symbol": "ANT"})
+    path = Path(__file__).with_name("fixtures") / "ant-net-2026-12-03.json"
+    ant = json.loads(path.read_text(encoding="utf-8"))["ANT"]
+    assert ant["oldError"] == "financial_data_fact_query_http_500"
+    result = client.post("/v1/technical-evidence", params=ant["input"])
     assert result.status_code == 200
     assert result.json()["gaps"][0]["reason"] == "technical_history_insufficient"
     assert result.json()["gaps"][0]["category"] == "capability_missing"

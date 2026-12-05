@@ -27,7 +27,7 @@ export const memoShape = {
   supportingEvidence: ['F1'], contraryEvidence: ['T1'], limitations: [''],
 }
 
-export type MemoIssue = { path: string; rule: string }
+export type MemoIssue = { path: string; rule: string; claim?: string }
 const record = (value: unknown): Record<string, unknown> => value && typeof value === 'object' && !Array.isArray(value)
   ? value as Record<string, unknown> : {}
 const list = (value: unknown): unknown[] => Array.isArray(value) ? value : []
@@ -39,7 +39,7 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
   facts: readonly FinancialFact[], review?: CriticReview, additionalLimitations: string[] = []) {
   const source = record(raw)
   const issues: MemoIssue[] = []
-  const issue = (path: string, rule: string) => issues.push({ path, rule })
+  const issue = (path: string, rule: string, claim?: string) => issues.push({ path, rule, ...(claim ? { claim: claim.slice(0, 240) } : {}) })
   const byId = new Map(facts.map((fact) => [fact.id, fact]))
   const cite = (value: unknown, path: string) => [...new Set(list(value).flatMap((id) => {
     const fact = byId.get(text(id))
@@ -54,7 +54,7 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
     const statement = text(value)
     if (internalTerms.test(statement)) { issue(path, 'internal_term'); return '' }
     if (statement && !supportsNumericClaim(statement, ids.flatMap((id) => byId.get(id) ?? []))) {
-      issue(path, 'unsupported_numeric_claim')
+      issue(path, 'unsupported_numeric_claim', statement)
       return ''
     }
     return statement

@@ -27,7 +27,8 @@ test('生产存储只使用 Product DAO 和 PostgreSQL', async () => {
   const files = (await Promise.all(productionRoots.map(sourceFiles))).flat()
   const contents = await Promise.all(files.map(async (path) => ({ path, text: await readFile(path, 'utf8') })))
 
-  for (const { path, text } of contents) {
+  for (const { path: nativePath, text } of contents) {
+    const path = nativePath.replaceAll('\\', '/')
     const controlledMigrationFile = path.endsWith('/sqlite-migration.ts') || path.endsWith('/sqlite-migration-cli.ts')
     if (!controlledMigrationFile) assert.doesNotMatch(text, /sqlite|DatabaseSync|DATABASE_PATH|\.db\b/i, path)
     if (!path.includes('/packages/db/')) {

@@ -651,7 +651,7 @@ test('主 Agent 同一 Turn 启动三个专项时真实重叠且全部终态后�
       summary: `${domain} summary`, keyFactIds: [], contraryFactIds: [], gaps: [],
     }
   }
-  const model = createPiModel({ fauxResponses: [
+  const model = createPiModel({ fauxTokensPerSecond: 100_000, fauxResponses: [
     fauxAssistantMessage([
       fauxToolCall('run_news_analysis', {
         launch: true, researchQuestion: '消息面？', reason: '需要消息面证据',
@@ -702,7 +702,7 @@ test('主 Agent 同一 Turn 启动三个专项时真实重叠且全部终态后�
   })()
   const overlapped = await Promise.race([
     allStartedPromise.then(() => true),
-    new Promise<false>((resolve) => setTimeout(() => resolve(false), 100)),
+    new Promise<false>((resolve) => setTimeout(() => resolve(false), 2_000)),
   ])
   assert.equal(secondTurnAt, 0)
   release()

@@ -217,7 +217,9 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
         ...flatFinalizationTools[0]!,
         description: '提交结构化买方研究备忘录，引用字段填事实短编号。各章节的结构见请求。',
         parameters: { type: 'object' as const, properties: Object.fromEntries(Object.keys(memoShape).map((field) => (
-          [field, { description: JSON.stringify(memoShape[field as keyof typeof memoShape]) }]
+          [field, { description: JSON.stringify(memoShape[field as keyof typeof memoShape]),
+            ...(Array.isArray(memoShape[field as keyof typeof memoShape]) ? { type: 'array', items: {} }
+              : { type: ['object', 'null'] }) }]
         ))), required: ['executiveSummary', 'coreThesis'], additionalProperties: false },
       } as Tool
       const baseResearchTools = memoInput ? [...flatResearchTools.filter(({ name }) => [
@@ -270,8 +272,9 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
         initialStage: input.finalizationOnly ? 'finalization' : 'research',
         nextResearchTools: () => currentResearchTools(),
         nextFinalizationTools: () => ordinaryFollowUp ? [] : baseFinalizationTools,
-        toolRoundLimit: memoInput ? Math.min(5, settings.flatAgentToolRounds) : flatMode ? settings.flatAgentToolRounds : undefined,
+        toolRoundLimit: memoInput ? Math.min(2, settings.flatAgentToolRounds) : flatMode ? settings.flatAgentToolRounds : undefined,
         systemPrompt: effectiveSystemPrompt,
+        ...(memoInput && !ordinaryFollowUp ? { finalizationPrompt: '取证已完成。请立即使用 submit_analysis_report 提交备忘录，不再调用取证工具。' } : {}),
         userPrompt: [input.runtimeFollowUp
           ? [input.runtimeFollowUp.content.message, runtimeFollowUpMessage(input.runtimeFollowUp, modelAliases),
               input.runtimeResume ? runtimeResumeMessage(input.runtimeResume, modelAliases) : '']
@@ -594,33 +597,49 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           const phase = (stage: 'critic' | 'revision') => queue.push({
             type: 'research_stage', stage, operationId: `execution:${input.executionId}:memo:${stage}`,
           })
+          const compactFacts = [...aliasIndex.aliasToFactId.entries()].flatMap(([alias, factId]) => {
+            const fact = knownFacts.get(factId)
+            return fact && fact.type !== 'daily_bar'
+              ? [{ alias, type: fact.type, value: projectFactIds(fact.value, aliasIndex), date: fact.observedAt }]
+              : []
+          }).sort((left, right) => {
+            const priority = (alias: string) => 'DTVMENF'.indexOf(alias[0] ?? '')
+            return priority(left.alias) - priority(right.alias)
+          })
+          const evidence = {
+            symbol: input.symbol, horizon: memoInput.horizon, focusPrompt: memoInput.focusPrompt,
+            contextScope: input.runtimeContext?.content.contextScope, facts: compactFacts.slice(0, 110),
+          }
+          const oneTurn = async (systemPrompt: string, message: string, tools: Tool[], timeoutMs: number) => {
+            const signal = AbortSignal.any([agentSignal, AbortSignal.timeout(timeoutMs)])
+            const request = await beginBudgetedModelRequest({
+              input, options, settings, modelGate, activeBudget, executionSignal: signal,
+            }, tools.length === 0)
+            try {
+              const stream = await raceWithAbort(() => Promise.resolve(provider.streamFn(provider.model, {
+                systemPrompt: securedSystemPrompt(systemPrompt), messages: [userMessage(message)],
+                tools: tools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
+              }, { signal: request.signal })), request.signal)
+              const finishable = finishableStream(stream, request.signal, request.finish, request.normalizeError)
+              for await (const _event of finishable) { /* consume provider response */ }
+              return await finishable.result()
+            } finally { request.finish() }
+          }
+          if (!draft && !input.finalizationOnly) {
+            try {
+              const answer = await oneTurn(input.systemPrompt + '\n证据已冻结。直接输出一个完整 JSON 候选；不要调用任何工具。',
+                JSON.stringify({ evidence, schema: memoShape }), [], 20_000)
+              if (answer.role === 'assistant' && answer.stopReason !== 'error') {
+                const parsed = readMemoJson(contentText(answer.content))
+                if (parsed.executiveSummary) draft = revised = resolveFactAliases(parsed, aliasIndex)
+              }
+            } catch (error) {
+              if (agentSignal.aborted) throw error
+            }
+          }
           if (!input.runtimeFollowUp && !input.finalizationOnly) {
             phase('critic')
-            const compactFacts = [...aliasIndex.aliasToFactId.entries()].flatMap(([alias, factId]) => {
-              const fact = knownFacts.get(factId)
-              return fact && fact.type !== 'daily_bar'
-                ? [{ alias, type: fact.type, value: projectFactIds(fact.value, aliasIndex), date: fact.observedAt }]
-                : []
-            })
-            const prompt = JSON.stringify({
-              symbol: input.symbol, horizon: memoInput.horizon, focusPrompt: memoInput.focusPrompt,
-              evidence: compactFacts.slice(0, 90), draft: projectFactIds(draft, aliasIndex),
-            })
-            const oneTurn = async (systemPrompt: string, message: string, tools: Tool[], timeoutMs: number) => {
-              const signal = AbortSignal.any([agentSignal, AbortSignal.timeout(timeoutMs)])
-              const request = await beginBudgetedModelRequest({
-                input, options, settings, modelGate, activeBudget, executionSignal: signal,
-              }, tools.length === 0)
-              try {
-                const stream = await raceWithAbort(() => Promise.resolve(provider.streamFn(provider.model, {
-                  systemPrompt: securedSystemPrompt(systemPrompt), messages: [userMessage(message)],
-                  tools: tools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
-                }, { signal: request.signal })), request.signal)
-                const finishable = finishableStream(stream, request.signal, request.finish, request.normalizeError)
-                for await (const _event of finishable) { /* consume provider response */ }
-                return await finishable.result()
-              } finally { request.finish() }
-            }
+            const prompt = JSON.stringify({ evidence, draft: projectFactIds(draft, aliasIndex) })
             try {
               if (draft) {
                 const answer = await oneTurn(
@@ -661,7 +680,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           report = memoLegacyView(checked.memo)
           reportVersion = { kind: 'integrated', report: {
             ...checked.memo, availability: report.limitations.length ? 'partial' : 'complete',
-            gaps: checked.issues.map(({ path, rule }) => ({ capability: 'report_validation', reason: rule, path, rule })),
+            gaps: checked.issues.map(({ path, rule, claim }) => ({ capability: 'report_validation', reason: rule, path, rule, claim })),
           } }
         }
         if (!report) throw new Error('report_tool_required')
@@ -1130,6 +1149,7 @@ async function runProjectedAgent(config: {
   completionMode?: 'report' | 'chat'
   invocationId?: string
   toolRoundLimit?: number
+  finalizationPrompt?: string
   shouldRejectNextTurn?: () => boolean
   chatCompletionBlocker?: () => string | undefined
   nextResearchTools?: () => Tool[]
@@ -1529,6 +1549,7 @@ async function runProjectedAgent(config: {
       if (stage === 'finalization' || config.activeBudget.exhausted() || toolRounds >= limit) {
         if (stage !== 'finalization') {
           stage = 'finalization'
+          if (config.finalizationPrompt) adapter.followUp(userMessage(config.finalizationPrompt))
           if (config.role === 'main' && completionMode === 'report') config.queue.push({
             type: 'lifecycle', status: 'budget_exhausted',
             operationId: `execution:${input.executionId}:budget-exhausted`,
@@ -1820,7 +1841,7 @@ function parseToolResultRecord(message: Extract<PiAgentAdapterMessage, { role: '
 }
 
 function readMemoJson(text: string) {
-  try { return asRecord(JSON.parse(text.trim().replace(/^```(?:json)?\\s*|\\s*```$/gi, ''))) }
+  try { return asRecord(JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''))) }
   catch { return {} }
 }
 

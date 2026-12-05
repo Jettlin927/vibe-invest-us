@@ -1,4 +1,4 @@
-import { memoLegacyView, memoSystemPrompt } from './agent-runtime/memo.js'
+import { finalizeMemo, memoLegacyView, memoSystemPrompt } from './agent-runtime/memo.js'
 import { legacyReport } from '@vibe-invest/domain/report-view'
 import { newsDocumentUrl } from '@vibe-invest/domain/financial-data'
 import { assignFactAliases, factAliasIndexFromEvents, factAliasRows } from './fact-aliases.js'
@@ -499,6 +499,7 @@ export function createAnalysisService(options: {
     let aliasIndex = assignFactAliases([])
     let terminalSnapshotBase: Record<string, unknown> = {}
     let followUpEvent: Record<string, unknown> | undefined
+    let memoScope: NonNullable<AnalyzeInput['memo']> | undefined
     const specialistOutcomes = new Map<SpecialistDomain, Record<string, unknown>>()
     const refreshKnownFacts = async () => {
       const research = await repository.research(analysisId)
@@ -524,6 +525,7 @@ export function createAnalysisService(options: {
       const horizon = isAnalysisHorizon(selectedHorizon) ? selectedHorizon : defaultAnalysisHorizon
       const focus = initial?.focusPrompt ?? stored?.focusPrompt
       const focusPrompt = typeof focus === 'string' ? focus : null
+      if (useMemo) memoScope = { horizon, focusPrompt, hasPosition: false }
       if (useMemo) await appendEvent(sessionId, executionId, operationId('prefetch'), {
         type: 'research_stage', stage: 'prefetch',
       })
@@ -635,6 +637,7 @@ export function createAnalysisService(options: {
         ...(context.gaps ?? []),
         ...(portfolioPriceGap ? [{ capability: 'portfolio_prices', reason: 'source_unavailable' }] : []),
       ]
+      if (memoScope) memoScope.hasPosition = Boolean((portfolioContext as { position?: unknown }).position)
       const snapshot = { ...context, gaps, portfolioContext, horizon, focusPrompt, createdAt: new Date().toISOString() }
       terminalSnapshotBase = snapshot
       adoptedFacts = snapshot.facts
@@ -1110,7 +1113,7 @@ export function createAnalysisService(options: {
         runtimeSettings,
         symbol: job.symbol,
         systemPrompt: useMemo ? memoSystemPrompt : flatMode ? ANALYSIS_SYSTEM_PROMPT_FLAT : ANALYSIS_SYSTEM_PROMPT,
-        ...(useMemo ? { memo: { horizon, focusPrompt, hasPosition: Boolean((portfolioContext as { position?: unknown }).position) } } : {}),
+        ...(memoScope ? { memo: memoScope } : {}),
         agentMode: flatMode ? 'flat' : undefined,
         runtimeContext: followUpEvent ? undefined : runtimeContext,
         runtimeResume,
@@ -1200,7 +1203,7 @@ export function createAnalysisService(options: {
             conditionalSuggestion: null,
           }
           const report = enforceDataGaps(personalized, [
-            ...gaps, ...(Array.isArray(event.reportVersion?.report.gaps) ? event.reportVersion.report.gaps : []),
+            ...gaps, ...(useMemo && Array.isArray(event.reportVersion?.report.gaps) ? event.reportVersion.report.gaps : []),
           ])
           const reportStatus = report.limitations.length ? 'partial' : 'completed'
           const finalizedSnapshot = terminalSnapshot()
@@ -1237,6 +1240,19 @@ export function createAnalysisService(options: {
         const limitedContext = context ?? {
           symbol: job.symbol, facts: [], gaps: [{ capability: 'research_active', reason: 'budget_exhausted' }],
           indicators: {},
+        }
+        if (memoScope) {
+          const gaps = [...(limitedContext.gaps ?? []), { capability: 'research_active', reason: 'budget_exhausted' }]
+          const { memo } = finalizeMemo(undefined, { ...memoScope, symbol: job.symbol }, adoptedFacts, undefined,
+            ['研究时间已用尽，保留已冻结的资料供继续核验。'])
+          const report = memoLegacyView(memo)
+          const snapshot = terminalSnapshot()
+          await setStatus(sessionId, executionId, operationId('status-partial'), 'partial', {
+            report, snapshot, reportVersion: finalReportVersion(
+              executionId, { kind: 'integrated', report }, report, 'partial', gaps, snapshot,
+            ),
+          })
+          return
         }
         try {
           pauseProcessing()

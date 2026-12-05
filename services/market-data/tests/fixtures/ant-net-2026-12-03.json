@@ -1,0 +1,58 @@
+{
+  "ANT": {
+    "tool": "get_market_structure",
+    "input": {
+      "symbol": "ANT"
+    },
+    "oldError": "financial_data_fact_query_http_500"
+  },
+  "NET": {
+    "tool": "get_market_quotes",
+    "input": {
+      "symbols": [
+        "NET",
+        "SPY",
+        "QQQ"
+      ]
+    },
+    "oldError": "tool_symbol_not_allowed",
+    "technical": {
+      "actualStart": "2025-06-02",
+      "actualEnd": "2026-12-03",
+      "totalBarCount": 380,
+      "structures": {
+        "20d": {
+          "status": "available",
+          "barCount": 20,
+          "returnPct": 0.5824,
+          "high": 387.785,
+          "low": 233.97
+        },
+        "60d": {
+          "status": "available",
+          "barCount": 60,
+          "returnPct": 0.2461,
+          "high": 387.785,
+          "low": 233.97
+        },
+        "120d": {
+          "status": "available",
+          "barCount": 120,
+          "returnPct": 0.6445,
+          "high": 387.785,
+          "low": 212.4
+        },
+        "252d": {
+          "status": "available",
+          "barCount": 252,
+          "returnPct": 0.8997,
+          "high": 387.785,
+          "low": 158.87
+        }
+      },
+      "drawdown": {
+        "maximum": -0.3678
+      }
+    }
+  }
+}

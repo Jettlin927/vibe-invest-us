@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -284,8 +285,11 @@ test('NET 的公开报价允许同时查询 SPY 与 QQQ，保留其他标的作�
       fetchedAt: 0, cached: false,
     }),
   }, { symbols: ['NET'] })({ threadId: 'net-benchmark-regression', knownFacts: new Map() })
-  const quote = (symbols: string[]) => execute('get_market_quotes', { symbols }, new AbortController().signal, async () => {})
-  const result = await quote(['NET', 'SPY', 'QQQ'])
+  const fixture = new URL('../../market-data/tests/fixtures/ant-net-2026-12-03.json', import.meta.url)
+  const { NET: sample } = JSON.parse(readFileSync(fixture, 'utf8'))
+  assert.equal(sample.oldError, 'tool_symbol_not_allowed')
+  const quote = (symbols: string[]) => execute(sample.tool, { symbols }, new AbortController().signal, async () => {})
+  const result = await quote(sample.input.symbols)
   assert.equal(result.isError, false)
   assert.equal((result.result.quotes as unknown[]).length, 3)
   assert.equal((await quote(['NET', 'NVDA'])).result.error, 'tool_symbol_not_allowed')

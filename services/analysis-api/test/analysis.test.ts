@@ -2067,10 +2067,10 @@ test('8 分钟 Runtime 加 8 分钟 provider 共用 10 分钟 active budget 并�
   await database.runtimeSettingsRepository.save({ researchActiveMinutes: 1 }, new Date().toISOString())
   let activeNow = 0
   let requests = 0
-  const model = createPiModel({ fauxResponses: [
+  const model = createPiModel({ fauxTokensPerSecond: 100_000, fauxResponses: [
     () => {
       requests += 1
-      activeNow = 16
+      activeNow = 1600
       return fauxAssistantMessage('研究预算已经耗尽。')
     },
     () => {
@@ -2082,12 +2082,12 @@ test('8 分钟 Runtime 加 8 分钟 provider 共用 10 分钟 active budget 并�
   ] })
   const app = buildProductionApp({
     ...database,
-    runtimeMinuteMs: 10,
+    runtimeMinuteMs: 1000,
     activeNow: () => activeNow,
     activeTimeoutSignal: () => new AbortController().signal,
     financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
     fetchFinancialContext: async (symbol) => {
-      activeNow = 8
+      activeNow = 800
       return { symbol, facts: [fact], gaps: [], indicators: {} }
     },
     model,

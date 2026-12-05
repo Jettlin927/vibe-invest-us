@@ -1,7 +1,7 @@
 from typing import Union
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal, List, Optional
-from app.adapters.sources import SecFilingSource, html_to_text, read_limited_document, search_web
+from app.adapters.sources import SecFilingSource, SourceCoolingDown, html_to_text, read_limited_document, search_web
 from app.service.context import (
     build_financial_context, company_event_facts, read_news_document_fact,
     filing_document_page, financial_metric_series_result, financial_overview_facts, search_news_facts,
@@ -123,9 +123,16 @@ def news_document(candidate: AtomicFact) -> NewsDocumentResult:
 
 
 def web_search(query: str) -> FactQueryResult:
-    facts = web_search_lead_facts(
-        query, datetime.now(timezone.utc), lambda normalized: search_web(normalized, timeout=10),
-    )
+    try:
+        facts = web_search_lead_facts(
+            query, datetime.now(timezone.utc), lambda normalized: search_web(normalized, timeout=3),
+        )
+    except (OSError, SourceCoolingDown) as error:
+        reason = "source_cooldown" if isinstance(error, SourceCoolingDown) else "web_search_unavailable"
+        return FactQueryResult(facts=[], sources=[SourceStatus(
+            source="bing-web-search", status="unavailable" if reason == "source_cooldown" else "failed",
+            item_count=0, error=reason,
+        )], gaps=[DataGap(capability="web_search", reason=reason, category="source_unavailable")])
     return FactQueryResult(facts=facts, sources=[SourceStatus(
         source="bing-web-search", status="ok" if facts else "empty", item_count=len(facts),
     )])
