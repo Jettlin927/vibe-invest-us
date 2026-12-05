@@ -109,6 +109,10 @@ test('量比目标只在明确的情景条件中免除观测值绑定', () => {
   assert.equal(supportsNumericClaim(trigger, evidence), false)
   assert.equal(supportsNumericClaim('当前5日/20日量比回升至1以上', evidence, true), false)
   assert.equal(supportsNumericClaim('当前5日/20日量比为0.4391倍', evidence), true)
+  assert.equal(supportsNumericClaim('同时5日与20日量比回升至1.0以上（此处量比阈值1.0为假设条件，非事实）', evidence, true), true)
+  assert.equal(supportsNumericClaim('均线（当前151.7）并连续三个交易日站稳且5日与20日量比回升至1.0以上', evidence, true), true)
+  assert.equal(supportsNumericClaim('量比已经超过1.0', evidence, true), false)
+  assert.equal(supportsNumericClaim('5日与20日量比为1.0', evidence, true), false)
 })
 
 test('正常收盘与盘后成交按各自的证据核验', () => {

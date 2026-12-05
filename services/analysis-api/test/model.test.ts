@@ -3371,8 +3371,10 @@ test('Memo 保存已核验的同句内容并记录被移除的局部主张', () 
     executiveSummary: { title: 'NVDA', verdict: '继续观察' },
     supportingEvidence: [quote.id],
     coreThesis: ['现价151.70美元，目标价999美元，未来1—4周继续观察波动。'],
+    invalidationConditions: ['若价格站稳151.70美元，且5日与20日量比回升至1.0以上，则原结论失效。'],
   }, { symbol: 'NVDA', horizon: '1_4_weeks', focusPrompt: null, hasPosition: false }, [quote])
   assert.deepEqual(memo.coreThesis, ['现价151.70美元，未来1—4周继续观察波动。'])
+  assert.deepEqual(memo.invalidationConditions, ['若价格站稳151.70美元，且5日与20日量比回升至1.0以上，则原结论失效。'])
   assert.deepEqual(issues, [{ path: 'coreThesis[0]', rule: 'unsupported_numeric_claim', claim: '目标价999美元' }])
 })
 
