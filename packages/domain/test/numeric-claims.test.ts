@@ -68,3 +68,17 @@ test('行情不会挪用技术低点当成现价', () => {
   assert.equal(supportsNumericClaim('现价为 151.70 美元。', [...market, quote]), true)
   assert.equal(supportsNumericClaim('现价为 124.31 美元。', [...market, quote]), false)
 })
+
+
+test('已披露的估值敏感性区间按倍数种类核验完整上下界', () => {
+  const valuations = [
+    { ...market[0]!, id: 'valuation-ps', type: 'valuation_multiple',
+      value: { method: 'ps', multiple: 11.0633, financialPeriod: 'CY2026Q3', sensitivityRange: [8.8506, 13.276] } },
+    { ...market[0]!, id: 'valuation-ev-to-revenue', type: 'valuation_multiple',
+      value: { method: 'evToRevenue', multiple: 11.0994, financialPeriod: 'CY2026Q3', sensitivityRange: [8.8795, 13.3193] } },
+  ]
+  assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.85至13.28倍），企业价值/营收约11.10倍（8.88至13.32倍）。', valuations), true)
+  assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.88至13.32倍）。', valuations), false)
+  assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.85至18.28倍）。', valuations), false)
+  assert.equal(supportsNumericClaim('市销率现为8.85倍。', valuations), false)
+})

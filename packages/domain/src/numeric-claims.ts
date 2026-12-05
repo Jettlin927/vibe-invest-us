@@ -19,7 +19,7 @@ const periodScope = /(?<![A-Za-z])TTM(?![A-Za-z])|过去(?:四|4)个季度|滚�
 const metricLabel = /(?<gross_margin>毛利率)|(?<operating_margin>经营利润率|运营利润率|营业利润率)|(?<fcf_margin>自由现金流利润率)|(?<operating_cash_flow_margin>经营现金流利润率)|(?<revenue>营收|营业收入|销售收入|收入|revenue)|(?<net_income>净利润|净收益|净利(?!率)|net income)|(?<gross_profit>毛利润|毛利(?!率)|gross profit)|(?<operating_income>经营利润|运营利润|营业利润|operating income)|(?<operating_cash_flow>经营现金流|经营活动现金流)|(?<free_cash_flow>自由现金流|FCF)|(?<capex>资本开支|资本支出|capex)|(?<diluted_shares>稀释股数|稀释股份)|(?<eps_diluted>稀释每股收益|每股收益|摊薄EPS|EPS)|(?<pe>市盈率|\bP\/?E\b)|(?<ps>市销率|\bP\/?S\b)|(?<evToEbitda>(?:企业价值|EV)\/EBITDA)|(?<evToRevenue>(?:企业价值|EV)\/(?:收入|营收|Revenue))|(?<quote>现价|当前价格|最新收盘(?:价)?)/giu
 const multipleMetrics = ['pe', 'ps', 'evToEbitda', 'evToRevenue']
 
-type Measurement = { metric: string; value: number; period?: string; scope?: string }
+type Measurement = { metric: string; value: number; period?: string; scope?: string; sensitivity?: [number, number] }
 
 function qualifiedMeasurements(fact: FinancialFact): Measurement[] {
   if (fact.type === 'quote' && typeof fact.value === 'number') return [{ metric: 'quote', value: fact.value }]
@@ -33,8 +33,10 @@ function qualifiedMeasurements(fact: FinancialFact): Measurement[] {
   }]
   if (['valuation_multiple', 'deterministic_valuation'].includes(fact.type)
     && typeof value.method === 'string' && typeof value.multiple === 'number') {
+    const [low, high] = Array.isArray(value.sensitivityRange) ? value.sensitivityRange : []
     return [{ metric: value.method, value: value.multiple,
-      period: typeof value.financialPeriod === 'string' ? value.financialPeriod : undefined }]
+      period: typeof value.financialPeriod === 'string' ? value.financialPeriod : undefined,
+      ...(typeof low === 'number' && typeof high === 'number' ? { sensitivity: [low, high] } : {}) }]
   }
   return []
 }
@@ -48,7 +50,7 @@ function claimContext(statement: string, index: number) {
   const ttm = [...prefix.matchAll(periodScope)].length > 0
   const measure = label ? prefix.slice(label.index + label[0].length) : prefix
   const relation = /同比|\byoy\b/i.test(measure) ? 'yoy' : /环比|\bqoq\b/i.test(measure) ? 'qoq' : undefined
-  return { metric, period, ttm, relation }
+  return { metric, period, ttm, relation, rangeContext: /敏感性|区间|[（(]/.test(measure) }
 }
 
 const blank = (value: string) => ' '.repeat(value.length)
@@ -102,7 +104,20 @@ function rejectedNumbers(statement: string, facts: readonly FinancialFact[]) {
     const amount = parsed(token) * scale
     const tolerance = precision(token) * scale
     const percent = unit === '%' || unit === '％'
-    const { metric, period, ttm, relation } = claimContext(statement, match.index)
+    const { metric, period, ttm, relation, rangeContext } = claimContext(statement, match.index)
+    const multipleRange = rangeContext && metric && multipleMetrics.includes(metric) && pairs.find((range) => {
+      const end = range.index + range[0].length
+      return match.index >= range.index && match.index < end && /^\s*(?:x|×|倍)/i.test(text.slice(end))
+    })
+    if (multipleRange) {
+      const [, low = '', high = ''] = multipleRange
+      if (!measurements.some(({ metric: key, period: factPeriod, sensitivity }) =>
+        key === metric && (!period || factPeriod === period) && sensitivity
+        && close(sensitivity[0], parsed(low), precision(low)) && close(sensitivity[1], parsed(high), precision(high)))) {
+        rejected.add(match.index)
+      }
+      continue
+    }
     const isMultiple = /^(?:x|×|倍)$/i.test(unit ?? '')
     if (metric && (metric === 'quote' ? measurements.some(({ metric }) => metric === 'quote')
       : multipleMetrics.includes(metric) ? measurements.some(({ metric }) => multipleMetrics.includes(metric))
