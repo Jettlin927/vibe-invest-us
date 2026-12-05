@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { finalizeMemo } from '../src/service/agent-runtime/memo.js'
 import test from 'node:test'
 
 import {
@@ -3330,4 +3331,48 @@ test('反复提交不支持数字的 Memo 会保存可用的降级报告', async
   assert.equal(report?.availability, 'partial')
   assert.deepEqual(report?.coreThesis, [])
   assert.match(JSON.stringify(report?.gaps), /unsupported_numeric_claim/)
+})
+
+
+test('深度研究读取已取回的新闻时复用供稿商正文', async () => {
+  const news = { ...facts[0]!, id: 'fact:nvda:news:cached', type: 'news', evidenceLevel: 'title_only',
+    sourceReference: 'https://example.com/news', value: { title: '财报新闻' } }
+  const document = { ...news, id: 'fact:nvda:news:provider-document', type: 'news_document', evidenceLevel: 'verified_news',
+    value: { candidateFactId: news.id, summary: '供稿商正文摘要' } }
+  const knownFacts = [...facts, news, document]
+  const model = createPiModel({ fauxResponses: [
+    fauxAssistantMessage(fauxToolCall('read_news_document', { factId: news.id }), { stopReason: 'toolUse' }),
+    (context) => {
+      const last = context.messages.findLast(({ role }) => role === 'toolResult')
+      assert.match(JSON.stringify(last), /供稿商正文摘要/)
+      return fauxAssistantMessage(fauxText('已读取新闻正文。'))
+    },
+  ] })
+  let calls = 0
+  const events: string[] = []
+  for await (const event of model.analyze({
+    executionId: 'provider-news', runtimeSettings: runtimeSettings({ agentModeFlat: 1 }),
+    symbol: 'NVDA', systemPrompt: 'system', userPrompt: 'user', knownFacts, agentMode: 'flat',
+    runtimeFollowUp: {
+      role: 'runtime_follow_up', generatedBy: 'product_runtime', isUserInput: false,
+      content: { message: '查看新闻', baseReportVersion: 1, updateReport: false, intent: 'chat', conversationHistory: [] },
+    },
+    fetchFinancialContext: async () => ({ facts: knownFacts }),
+    readNewsDocument: async () => { calls += 1; return { facts: [] } },
+  })) events.push(event.type)
+  assert.equal(calls, 0)
+  assert.ok(events.includes('chat_completed'))
+})
+
+
+test('Memo 保存已核验的同句内容并记录被移除的局部主张', () => {
+  const quote = { id: 'quote:verified', type: 'quote', value: 151.7, source: 'fixture', sourceReference: 'https://example.com',
+    fetchedAt: '2026-12-05', observedAt: '2026-12-04' }
+  const { memo, issues } = finalizeMemo({
+    executiveSummary: { title: 'NVDA', verdict: '继续观察' },
+    supportingEvidence: [quote.id],
+    coreThesis: ['现价151.70美元，目标价999美元，未来1—4周继续观察波动。'],
+  }, { symbol: 'NVDA', horizon: '1_4_weeks', focusPrompt: null, hasPosition: false }, [quote])
+  assert.deepEqual(memo.coreThesis, ['现价151.70美元，未来1—4周继续观察波动。'])
+  assert.deepEqual(issues, [{ path: 'coreThesis[0]', rule: 'unsupported_numeric_claim', claim: '目标价999美元' }])
 })

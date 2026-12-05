@@ -429,6 +429,12 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
             const factId = resolveFactId(stringParam(params, 'factId'), aliasIndex)
             const candidate = knownFacts.get(factId)
             const url = candidate && newsDocumentUrl(candidate)
+            const document = url && [...knownFacts.values()].find((fact) =>
+              fact.type === 'news_document' && fact.evidenceLevel === 'verified_news' && newsDocumentUrl(fact) === url)
+            if (document) {
+              await onStart()
+              return succeeded({ facts: [document], excerpt: asString(asRecord(document.value).summary) })
+            }
             if (!candidate || !url || !input.readNewsDocument) {
               await onStart()
               const available = [...knownFacts.values()]

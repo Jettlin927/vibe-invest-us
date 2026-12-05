@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { supportsNumericClaim } from '../src/numeric-claims.js'
+import { auditNumericClaims, supportsNumericClaim } from '../src/numeric-claims.js'
 
 const market = [{ id: 'technical-test', type: 'technical_evidence',
   value: { high: 195.86, low: 124.31, maxDrawdown: -0.4746, quote: 151.7, ttmEps: 7.91 },
@@ -26,4 +26,45 @@ test('季度和财年标签不会被当作待核验的营收数值', () => {
   assert.equal(supportsNumericClaim('营收增长动能仍强：季度营收从CY2025Q3的467.43亿到CY2026Q3的962.21亿，一年实现翻倍以上', facts), true)
   assert.equal(supportsNumericClaim('FY2026 Q3 营收 467.43 亿；FY2027 营收 962.21 亿。', facts), true)
   assert.equal(supportsNumericClaim('CY2026Q3 的季度营收为 996.21 亿。', facts), false)
+})
+
+
+test('期限区间和证据短编号只是上下文', () => {
+  assert.equal(supportsNumericClaim('在1—4周价格判断中，观察波动和成交量（T1、M2）。', []), true)
+  assert.equal(supportsNumericClaim('未来1–3个月价格可达 999 美元。', market), false)
+})
+
+test('财务数字须匹配期间、指标与单位', () => {
+  const same = [
+    { ...market[0]!, id: 'revenue-current', type: 'reported_financial',
+      value: { metric: 'revenue', period: 'CY2026Q3', scope: 'quarter', value: 96_221_000_000 } },
+    { ...market[0]!, id: 'net-income', type: 'reported_financial',
+      value: { metric: 'net_income', period: 'CY2026Q3', scope: 'quarter', value: 30_000_000_000 } },
+    { ...market[0]!, id: 'revenue-prior', type: 'reported_financial',
+      value: { metric: 'revenue', period: 'CY2025Q3', scope: 'quarter', value: 46_743_000_000 } },
+    { ...market[0]!, id: 'gross-margin', type: 'derived_financial_metric',
+      value: { metric: 'gross_margin', period: 'CY2026Q3', scope: 'quarter', value: 0.75 } },
+  ]
+  assert.equal(supportsNumericClaim('营收从CY2025Q3的467.43亿美元升至CY2026Q3的962.21亿美元。', same), true)
+  assert.equal(supportsNumericClaim('营收从CY2025Q3的962.21亿美元升至CY2026Q3的467.43亿美元。', same), false)
+  assert.equal(supportsNumericClaim('CY2026Q3 净利润为 962.21 亿美元。', same), false)
+  assert.equal(supportsNumericClaim('CY2026Q3 净利润为 300%。', same), false)
+  assert.equal(supportsNumericClaim('CY2026Q3 毛利率约 75%。', same), true)
+})
+
+
+test('数字审计只移除不支持的独立分句，保留同句其他内容', () => {
+  const audit = auditNumericClaims('价格从 195.86 至 124.31 美元，区间最大回撤为 -47.46%，继续观察成交量。', market)
+  assert.equal(audit.text, '价格从 195.86 至 124.31 美元，继续观察成交量。')
+  assert.deepEqual(audit.rejected, ['区间最大回撤为 -47.46%'])
+  assert.deepEqual(auditNumericClaims('如果价格跌破 999 美元，则预期转弱。继续观察成交量。', market), {
+    text: '继续观察成交量。',
+    rejected: ['如果价格跌破 999 美元，则预期转弱'],
+  })
+})
+
+test('行情不会挪用技术低点当成现价', () => {
+  const quote = { ...market[0]!, type: 'quote', id: 'quote', value: 151.7 }
+  assert.equal(supportsNumericClaim('现价为 151.70 美元。', [...market, quote]), true)
+  assert.equal(supportsNumericClaim('现价为 124.31 美元。', [...market, quote]), false)
 })

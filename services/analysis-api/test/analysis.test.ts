@@ -4061,3 +4061,31 @@ test('报告保留一份同期间同指标的财务口径缺口以及各自独�
   assert.equal(gaps.filter(({ reason }) => reason === 'current_multiples_only').length, 1)
   assert.deepEqual(gaps.filter(({ reason }) => reason === 'source_busy').map(({ source }) => source), ['sec-a', 'sec-b'])
 })
+
+
+test('研报优先使用 SEC 事件与新闻商正文，跳过重复的搜索和正文下载', async (t) => {
+  const news = { ...fact, id: 'fact:NVDA:news', type: 'news', evidenceLevel: 'title_only', sourceReference: 'https://example.com/news' }
+  const document = { ...news, id: 'fact:NVDA:news:document', type: 'news_document', evidenceLevel: 'verified_news',
+    value: { candidateFactId: news.id, summary: '供稿商正文摘要' } }
+  const event = { ...fact, id: 'fact:NVDA:official-event', type: 'company_event', evidenceLevel: 'official_company_event' }
+  const calls: string[] = []
+  const app = buildApp({
+    storageKey: join(await mkdtemp(join(tmpdir(), 'vibe-analysis-official-news-')), 'storage'),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({ symbol, facts: [news, document], gaps: [] }),
+    listOfficialCompanyEvents: async (symbol) => { calls.push('sec:' + symbol); return { facts: [event] } },
+    listCompanyEvents: async () => { calls.push('generic-events'); return { facts: [] } },
+    searchNewsCandidates: async () => { calls.push('generic-search'); return { facts: [] } },
+    readNewsDocument: async () => { calls.push('download'); return { facts: [] } },
+    model: { ...fakeModel(), supportsMemo: true },
+  })
+  t.after(() => app.close())
+  const created = await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })
+  const id = created.json().analysisId
+  await waitForStatus(app, id, 'completed')
+  assert.deepEqual(calls, ['sec:NVDA'])
+  const response = await app.inject({ method: 'GET', url: '/api/research/' + id })
+  const factIds = response.json().facts.map((item: { id: string }) => item.id)
+  assert.ok(factIds.includes(document.id))
+  assert.ok(factIds.includes(event.id))
+})

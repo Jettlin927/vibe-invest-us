@@ -160,3 +160,67 @@ def test_provider_circuit_skips_requests_during_cooldown(monkeypatch):
     with pytest.raises(sources.SourceCoolingDown):
         sources._read("https://source-health.example/history")
     assert len(requests) == 2
+
+
+def test_direct_quarter_survives_ytd_mismatch_and_records_both_values():
+    first = {**item(176_000_000, "2015-01-26", "2015-04-26", "Q1", "2016-05-25"),
+             "accn": "0001045810-16-000275"}
+    ytd = {**item(250_000_000, "2015-01-26", "2015-07-26", "Q2", "2016-08-23"),
+           "accn": "0001045810-16-000300"}
+    quarter = {**ytd, "start": "2015-04-27", "val": 76_000_000}
+    report = build_financials("NVDA", {"OperatingIncomeLoss": values(first, ytd, quarter)}, "https://sec.example/NVDA")
+    assert report["quarters"][0]["values"]["operating_income"]["value"] == 76_000_000
+    mismatch = next(gap for gap in report["gaps"] if gap["reason"] == "ytd_quarter_sum")
+    assert mismatch["details"]["reportedValue"] == 76_000_000
+    assert mismatch["details"]["derivedValue"] == 74_000_000
+
+
+def test_related_quarter_inputs_survive_projection_and_out_of_window_warnings_do_not():
+    old_ytd = item(55, "2015-01-01", "2015-09-30", "Q3", "2015-10-30")
+    base = item(10, "2024-01-01", "2024-03-31", "Q1", "2024-04-25")
+    ytd = item(30, "2024-01-01", "2024-06-30", "Q2", "2024-07-24")
+    current = [
+        {**item(40, f"{year}-{start}", f"{year}-{end}", f"Q{index}", f"{year}-12-31"),
+         "frame": f"CY{year}Q{index}"}
+        for year, dates in [
+            (2024, [(3, "07-01", "09-30"), (4, "10-01", "12-31")]),
+            (2025, [(1, "01-01", "03-31"), (2, "04-01", "06-30"), (3, "07-01", "09-30"), (4, "10-01", "12-31")]),
+            (2026, [(1, "01-01", "03-31")]),
+        ]
+        for index, start, end in dates
+    ]
+    report = build_financials("NVDA", {
+        "NetCashProvidedByUsedInOperatingActivities": values(old_ytd, base, ytd, *current),
+    }, "https://sec.example/NVDA")
+    assert report["quarters"][-1]["period"] == "CY2024Q2"
+    cell = report["quarters"][-1]["values"]["operating_cash_flow"]
+    assert cell["value"] == 20
+    assert set(cell["input_fact_ids"]) <= {fact["fact_id"] for fact in report["reported_facts"]}
+    assert not any(gap["details"]["period"].startswith("CY2015") for gap in report["gaps"])
+
+
+def test_missing_quarter_does_not_mix_tags_or_use_later_comparison_values():
+    latest = item(35, "2026-01-01", "2026-06-30", "Q2", "2026-08-01")
+    older = item(11, "2026-01-01", "2026-03-31", "Q1", "2026-05-01")
+    restated = {**older, "val": 10, "filed": "2026-09-01"}
+    for gaap in (
+        {"PaymentsToAcquireProductiveAssets": values(latest),
+         "PaymentsToAcquirePropertyPlantAndEquipment": values(older)},
+        {"PaymentsToAcquireProductiveAssets": values(latest, restated)},
+    ):
+        report = build_financials("NVDA", gaap, "https://sec.example/NVDA")
+        assert report["quarters"][0]["values"]["capex"]["status"] == "missing"
+        assert any(gap["reason"] == "period_scope_ambiguous" for gap in report["gaps"])
+
+
+def test_ytd_uses_original_comparable_baseline_when_a_later_filing_exists():
+    older = item(10, "2026-01-01", "2026-03-31", "Q1", "2026-05-01")
+    later = {**older, "val": 11, "filed": "2026-09-01"}
+    ytd = item(30, "2026-01-01", "2026-06-30", "Q2", "2026-08-01")
+    report = build_financials("NVDA", {
+        "NetCashProvidedByUsedInOperatingActivities": values(ytd, later, older),
+    }, "https://sec.example/NVDA")
+    quarter = report["quarters"][0]["values"]["operating_cash_flow"]
+    assert quarter["value"] == 20
+    raw = {fact["fact_id"]: fact["value"] for fact in report["reported_facts"]}
+    assert [raw[identity] for identity in quarter["input_fact_ids"]] == [10, 30]

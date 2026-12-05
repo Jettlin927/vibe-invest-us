@@ -29,6 +29,7 @@ class NewsItem(BaseModel):
     url: str
     summary: str
     symbols: List[str]
+    provider_body: Optional[str] = Field(default=None, exclude=True)
 
 
 class SourceStatus(BaseModel):

@@ -100,6 +100,46 @@ def test_news_sources_merge_validate_window_and_deduplicate():
     assert context.news.degraded is False
 
 
+def test_research_uses_provider_body_before_external_news_sources():
+    article = NewsItem(title="Provider headline", source="wire", published_at=NOW,
+                       fetched_at=NOW, url="https://example.com/event", summary="Headline",
+                       symbols=["NVDA"], provider_body="Public details " * 100)
+    fallback_calls = []
+
+    class Provider(Source):
+        def fetch_with_content(self, symbol):
+            assert symbol == "NVDA"
+            return [article]
+
+    class Backup(Source):
+        def fetch(self, symbol):
+            fallback_calls.append(symbol)
+            return []
+
+    def context(provider):
+        return build_financial_context(
+            "NVDA", NOW, quote_sources=[], history_sources=[],
+            news_sources=[provider, Backup("fallback")], fundamentals_source=None,
+        )
+
+    result = context(Provider("alpaca"))
+    assert fallback_calls == []
+    candidate, evidence = result.facts
+    assert candidate.evidenceLevel == "title_only"
+    assert evidence.type == "news_document"
+    assert evidence.evidenceLevel == "verified_news"
+    assert evidence.value["candidateFactId"] == candidate.id
+    assert evidence.value["summary"] == article.provider_body[:500]
+    assert article.provider_body not in result.model_dump_json()
+
+    class MetadataOnly(Provider):
+        def fetch_with_content(self, symbol):
+            return [article.model_copy(update={"provider_body": None})]
+
+    assert [f.type for f in context(MetadataOnly("alpaca")).facts] == ["news"]
+    assert fallback_calls == ["NVDA"]
+
+
 def test_one_news_source_failure_keeps_news_with_degradation():
     item = NewsItem(title="NVDA earnings", source="Google", published_at=NOW,
                     fetched_at=NOW, url="https://example.com", summary="NVDA reported earnings", symbols=["NVDA"])
