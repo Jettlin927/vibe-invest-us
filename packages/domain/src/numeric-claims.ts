@@ -18,6 +18,7 @@ function close(actual: number, expected: number, tolerance: number) {
 export function supportsNumericClaim(statement: string, facts: readonly FinancialFact[]) {
   const text = statement
     .replace(/\b\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?\b|(?<![\w.])\d{1,2}\/\d{1,2}(?![\w.])/g, '')
+    .replace(/(?<![A-Za-z0-9_])(?:CY|FY)\d{4}(?:[ -]?Q[1-4])?(?![A-Za-z0-9_])/gi, ' ')
     .replace(/\d+(?:日|天|周|月|年|季|根)|[一二三四]季度|(?:\bQ[1-4]\b)/gi, '')
   const amounts = [...text.matchAll(numberPattern)]
   const values = new Set<number>()

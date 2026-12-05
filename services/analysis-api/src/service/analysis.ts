@@ -3,6 +3,7 @@ import { legacyReport } from '@vibe-invest/domain/report-view'
 import { newsDocumentUrl } from '@vibe-invest/domain/financial-data'
 import { assignFactAliases, factAliasIndexFromEvents, factAliasRows } from './fact-aliases.js'
 import { createHash, randomUUID } from 'node:crypto'
+import { isDeepStrictEqual } from 'node:util'
 import type {
   AgentEvent, AgentEventRepository, AgentSession, AnalysisRepository, RuntimeSettingsRepository,
   ToolProjectionRepository,
@@ -354,15 +355,20 @@ export function createAnalysisService(options: {
       if (isFinancialFact(fact)) recovered.add('fundamentals')
       if (fact.evidenceLevel === 'deterministic_valuation') recovered.add('valuation')
     }
+    const collectedGaps = [...(context.gaps ?? []).map((gap) => {
+      const value = gap as { capability?: string; details?: unknown } | null
+      return value?.capability && !value.details && recovered.has(value.capability)
+        ? { ...value, capability: 'prefetch', sourceCapability: value.capability } : gap
+    }), ...gaps]
+    // The base context and the specialized endpoint may serialize the same optional fields differently.
+    const gapKeys = collectedGaps.map((gap) => gap && typeof gap === 'object' && !Array.isArray(gap)
+      ? Object.fromEntries(Object.entries(gap).filter(([, value]) => value != null))
+      : gap)
     return {
       ...context,
       facts: [...facts.values(), ...context.facts.filter(({ id }) => !facts.has(id))],
-      gaps: [...(context.gaps ?? []).map((gap) => {
-        const value = gap as { capability?: string; reason?: string } | null
-        return value?.capability && recovered.has(value.capability)
-          ? { ...value, capability: 'prefetch', sourceCapability: value.capability } : gap
-      }), ...gaps].filter((gap, index, all) => (
-        all.findIndex((candidate) => JSON.stringify(candidate) === JSON.stringify(gap)) === index
+      gaps: collectedGaps.filter((_, index) => (
+        gapKeys.findIndex((candidate) => isDeepStrictEqual(candidate, gapKeys[index])) === index
       )),
     }
   }
