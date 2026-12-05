@@ -811,12 +811,18 @@ def _atomic_facts(symbol, now, quote, history, news, fundamentals):
             ))
     for item in news.items:
         news_item = item if isinstance(item, NewsItem) else NewsItem(**item)
-        facts.append(AtomicFact(
+        candidate = AtomicFact(
             id=f"fact:{symbol}:news:{news_item.source}:{news_item.published_at.isoformat()}:{sha256(news_item.url.encode()).hexdigest()[:16]}",
             type="news", value={"title": news_item.title, "summary": news_item.summary, "url": news_item.url},
             observedAt=news_item.published_at.isoformat(), fetchedAt=news_item.fetched_at.isoformat(),
-            source=news_item.source, sourceReference=news_item.url,
-        ))
+            source=news_item.source, sourceReference=news_item.url, evidenceLevel="title_only",
+        )
+        facts.append(candidate)
+        if news_item.provider_body:
+            body = news_item.provider_body.encode("utf-8")
+            facts.append(read_news_document_fact(
+                candidate, now, lambda _url, limit: (body[:limit], "text/plain", len(body) > limit, news_item.url),
+            ))
     if isinstance(fundamentals.value, dict):
         _append_financial_facts(facts, symbol, now, fundamentals)
     return facts
@@ -978,11 +984,18 @@ def _collect_news(sources: Iterable[Any], symbol: str, now: datetime) -> Capabil
     statuses, collected = [], []
     for source in sources:
         try:
-            items = source.fetch(symbol)
+            fetch_with_content = getattr(source, "fetch_with_content", None)
+            items = (fetch_with_content(symbol) if fetch_with_content else source.fetch(symbol)) or []
             statuses.append(SourceStatus(
-                source=source.name, status="ok" if items else "empty", item_count=len(items or []),
+                source=source.name, status="ok" if items else "empty", item_count=len(items),
             ))
-            collected.extend(items or [])
+            collected.extend(items)
+            if fetch_with_content and any(
+                item.provider_body and symbol in [tag.upper() for tag in item.symbols]
+                and now - timedelta(days=30) <= item.published_at <= now + timedelta(minutes=5)
+                for item in items
+            ):
+                break
         except Exception as error:
             statuses.append(SourceStatus(source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0))
 

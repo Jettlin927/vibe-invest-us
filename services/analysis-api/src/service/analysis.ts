@@ -283,15 +283,21 @@ export function createAnalysisService(options: {
       { capability: 'technical_evidence', execute: options.getTechnicalEvidence },
       { capability: 'fundamentals', execute: options.getFinancialOverview },
       { capability: 'valuation', execute: options.getValuationEvidence },
-      { capability: 'company_events', execute: options.listCompanyEvents },
+      { capability: 'company_events', execute: options.listOfficialCompanyEvents ?? options.listCompanyEvents },
       { capability: 'structured_news', execute: options.searchNewsCandidates,
         query: `${symbol} stock news earnings` },
     ]
+    const baseRequest = request((toolSignal) => options.fetchFinancialContext(symbol, toolSignal))
     const [base, ...results] = await Promise.allSettled([
-      request((toolSignal) => options.fetchFinancialContext(symbol, toolSignal)),
-      ...tasks.map(({ execute, query }) => execute
-        ? request((toolSignal): Promise<FactQueryResult & { gaps?: unknown[] }> => execute(query ?? symbol, toolSignal))
-        : undefined),
+      baseRequest,
+      ...tasks.map(async ({ execute, query }) => {
+        if (!execute) return
+        if (query) {
+          const snapshot = await baseRequest.catch(() => undefined)
+          if (snapshot?.facts.some(({ type, evidenceLevel }) => type === 'news_document' && evidenceLevel === 'verified_news')) return
+        }
+        return request((toolSignal): Promise<FactQueryResult> => execute(query ?? symbol, toolSignal))
+      }),
     ])
     signal.throwIfAborted()
 
@@ -331,11 +337,14 @@ export function createAnalysisService(options: {
 
     const read = options.readNewsDocument
     if (read) {
+      const verifiedUrls = new Set([...context.facts, ...facts.values()]
+        .filter(({ type, evidenceLevel }) => type === 'news_document' && evidenceLevel === 'verified_news')
+        .map(newsDocumentUrl))
       const candidates = new Map<string, Fact>()
-      for (const fact of facts.values()) {
+      for (const fact of [...facts.values(), ...context.facts]) {
         if (fact.type !== 'news') continue
         const url = newsDocumentUrl(fact)
-        if (url && !candidates.has(url)) candidates.set(url, { ...fact, sourceReference: url })
+        if (url && !verifiedUrls.has(url) && !candidates.has(url)) candidates.set(url, { ...fact, sourceReference: url })
         if (candidates.size === 3) break
       }
       const documents = await Promise.allSettled([...candidates.values()].map((candidate) => (

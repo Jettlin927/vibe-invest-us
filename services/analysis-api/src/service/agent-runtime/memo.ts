@@ -1,7 +1,7 @@
 import {
   isMemoReportV2, type CriticReview, type MemoReportV2,
 } from '@vibe-invest/contracts'
-import { supportsNumericClaim } from '@vibe-invest/domain/numeric-claims'
+import { auditNumericClaims } from '@vibe-invest/domain/numeric-claims'
 import type { FinancialFact } from '@vibe-invest/domain/financial-data'
 import type { AnalysisReport } from '@vibe-invest/domain/report-view'
 import type { AnalyzeInput } from './model.js'
@@ -53,11 +53,10 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
   const read = (value: unknown, path: string, ids = globalIds) => {
     const statement = text(value)
     if (internalTerms.test(statement)) { issue(path, 'internal_term'); return '' }
-    if (statement && !supportsNumericClaim(statement, ids.flatMap((id) => byId.get(id) ?? []))) {
-      issue(path, 'unsupported_numeric_claim', statement)
-      return ''
-    }
-    return statement
+    if (!statement) return ''
+    const checked = auditNumericClaims(statement, ids.flatMap((id) => byId.get(id) ?? []))
+    for (const claim of checked.rejected) issue(path, 'unsupported_numeric_claim', claim)
+    return checked.text
   }
   const texts = (value: unknown, path: string) => list(value).map((item, index) => read(item, `${path}[${index}]`)).filter(Boolean)
   const summary = record(source.executiveSummary)

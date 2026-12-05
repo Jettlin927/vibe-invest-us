@@ -11,7 +11,7 @@ def test_highest_success_rate_sources_are_first_by_default():
 
     assert [source.name for source in build_sources(config, "quote")][:2] == ["tencent", "sina"]
     assert [source.name for source in build_sources(config, "history")][:2] == ["yahoo", "sina"]
-    assert [source.name for source in build_sources(config, "news")][:2] == ["yahoo", "google-news"]
+    assert [source.name for source in build_sources(config, "news")] == ["alpaca", "yahoo", "google-news"]
 
 
 def test_alpaca_quote_uses_latest_trade_and_iex_by_default(monkeypatch):
@@ -144,6 +144,22 @@ def test_alpaca_news_follows_page_token_and_maps_metadata(monkeypatch):
     assert items[1].summary == "Second update"
     assert calls[0][1]["include_content"] == "false"
     assert calls[1][1]["page_token"] == "page-2"
+
+
+def test_alpaca_research_fetches_clean_provider_content_without_serializing_it(monkeypatch):
+    def read(_self, path, params):
+        assert path == "/v1beta1/news"
+        assert params["include_content"] == "true"
+        return {"news": [{
+            "headline": "Reported event", "created_at": "2026-08-12T10:00:00Z",
+            "source": "wire", "url": "https://example.com/event", "symbols": ["NVDA"],
+            "content": "<p>Public event details</p><script>ignored()</script>",
+        }]}
+
+    monkeypatch.setattr(AlpacaNewsSource, "read", read)
+    item = AlpacaNewsSource().fetch_with_content("NVDA")[0]
+    assert item.provider_body == "Public event details"
+    assert "provider_body" not in item.model_dump()
 
 
 def test_alpaca_requires_both_credentials(monkeypatch):

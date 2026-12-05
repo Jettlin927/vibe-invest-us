@@ -414,11 +414,18 @@ class AlpacaHistorySource(AlpacaSource):
 
 class AlpacaNewsSource(AlpacaSource):
     def fetch(self, symbol: str) -> List[NewsItem]:
+        return self._fetch(symbol, include_content=False)
+
+    def fetch_with_content(self, symbol: str) -> List[NewsItem]:
+        return self._fetch(symbol, include_content=True)
+
+    def _fetch(self, symbol: str, include_content: bool) -> List[NewsItem]:
         now, result, page_token, page_tokens = datetime.now(timezone.utc), [], None, set()
         while len(result) < 30:
             params = {
                 "symbols": symbol, "start": (now - timedelta(days=30)).isoformat(),
-                "end": now.isoformat(), "sort": "desc", "limit": 50, "include_content": "false",
+                "end": now.isoformat(), "sort": "desc", "limit": 50,
+                "include_content": "true" if include_content else "false",
             }
             if page_token:
                 params["page_token"] = page_token
@@ -432,11 +439,14 @@ class AlpacaNewsSource(AlpacaSource):
                 symbols = item.get("symbols")
                 if not isinstance(symbols, list):
                     raise ValueError("invalid_alpaca_news")
+                content = item.get("content") if include_content else None
+                provider_body = html_to_text(content.encode("utf-8")) if isinstance(content, str) else ""
                 result.append(NewsItem(
                     title=item["headline"], source=item.get("source") or "Alpaca News",
                     published_at=_parse_provider_datetime(item["created_at"]),
                     fetched_at=now, url=item["url"], summary=str(item.get("summary") or item["headline"])[:500],
                     symbols=symbols,
+                    provider_body=provider_body or None,
                 ))
             page_token = data.get("next_page_token")
             if not page_token:
