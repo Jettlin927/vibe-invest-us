@@ -45,7 +45,6 @@ def financial_context(symbol: str) -> FinancialContext:
         history_sources=build_sources(source_config, "history"),
         news_sources=build_sources(source_config, "news"),
         fundamentals_source=next(iter(build_sources(source_config, "fundamentals")), None),
-        valuation_source=next(iter(build_sources(source_config, "valuation")), None),
     )
 
 
@@ -67,7 +66,6 @@ def financial_metric_series_endpoint(symbol: str, metric: str, cursor: Optional[
 def valuation_evidence_endpoint(symbol: str) -> ValuationEvidenceResult:
     return valuation_evidence_result(
         symbol, datetime.now(timezone.utc), build_sources(source_config, "quote"),
-        next(iter(build_sources(source_config, "valuation")), None),
         next(iter(build_sources(source_config, "fundamentals")), None),
         build_sources(source_config, "history"),
     )

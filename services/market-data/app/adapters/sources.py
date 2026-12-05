@@ -22,7 +22,6 @@ from zoneinfo import ZoneInfo
 
 from app.domain.models import DailyBar, NewsItem, Quote
 from app.domain.financials import build_financials, check_financial_freshness
-from app.domain.valuation import COMPARABLES, ValuationInput, calculate_valuation
 
 
 USER_AGENT = "Mozilla/5.0 vibe-invest-us/0.1"
@@ -572,54 +571,6 @@ class SinaHistorySource(TimedSource):
         return [bar for bar in self.fetch(symbol) if start_date <= bar.date <= end_date]
 
 
-class YahooHistorySource(TimedSource):
-    name = "yahoo"
-
-    def fetch(self, symbol: str) -> List[DailyBar]:
-        now = datetime.now(timezone.utc)
-        return self.fetch_range(symbol, (now.date() - timedelta(days=365)).isoformat(), now.date().isoformat())
-
-    def fetch_range(self, symbol: str, start_date: str, end_date: str) -> List[DailyBar]:
-        period1 = int(datetime.fromisoformat(start_date).replace(tzinfo=timezone.utc).timestamp())
-        period2 = int((datetime.fromisoformat(end_date).replace(tzinfo=timezone.utc) + timedelta(days=1)).timestamp())
-        data = json.loads(_read(
-            f"https://query2.finance.yahoo.com/v8/finance/chart/{symbol}",
-            params={"interval": "1d", "period1": period1, "period2": period2},
-            timeout=self.timeout,
-        ))
-        chart = data["chart"]["result"][0]
-        quote = chart["indicators"]["quote"][0]
-        result = []
-        for index, timestamp in enumerate(chart["timestamp"]):
-            values = [quote[key][index] for key in ("open", "high", "low", "close", "volume")]
-            if any(value is None for value in values):
-                continue
-            result.append(DailyBar(
-                date=datetime.fromtimestamp(timestamp, timezone.utc).date().isoformat(),
-                open=values[0], high=values[1], low=values[2], close=values[3], volume=values[4],
-            ))
-        if not result:
-            raise ValueError("empty_yahoo_history")
-        return result
-
-
-class YahooNewsSource(TimedSource):
-    name = "yahoo"
-
-    def fetch(self, symbol: str) -> List[NewsItem]:
-        data = json.loads(_read(
-            "https://query2.finance.yahoo.com/v1/finance/search",
-            params={"q": symbol, "quotesCount": 0, "newsCount": 20},
-            timeout=self.timeout,
-        ))
-        now = datetime.now(timezone.utc)
-        return [NewsItem(
-            title=item["title"], source=item.get("publisher") or "Yahoo Finance",
-            published_at=datetime.fromtimestamp(item["providerPublishTime"], timezone.utc),
-            fetched_at=now, url=item["link"], summary=item.get("title", "")[:500], symbols=[symbol],
-        ) for item in data.get("news", []) if item.get("title") and item.get("link")]
-
-
 class GoogleNewsSource(TimedSource):
     name = "google-news"
 
@@ -746,109 +697,6 @@ class SecFilingSource(TimedSource):
             if len(events) >= 20:
                 break
         return events
-
-
-class YahooValuationSource(TimedSource):
-    name = "yahoo-timeseries"
-
-    def fetch(self, symbol: str):
-        return self.fetch_with_market_price(symbol, None, None)
-
-    def fetch_with_market_price(self, symbol: str, market_price, market_price_observed_at):
-        industry_and_peers = COMPARABLES.get(symbol)
-        if not industry_and_peers:
-            company = self._metrics(symbol)
-            input_observed_at = {
-                **({"marketPrice": market_price_observed_at} if market_price_observed_at else {}),
-                **{f"company.{key}": value for key, value in company.get("observedAt", {}).items()},
-                **{
-                    f"company.historicalPe.{index}": item["observedAt"]
-                    for index, item in enumerate(company.get("historicalPe", []))
-                },
-            }
-            return calculate_valuation(ValuationInput(
-                symbol=symbol, industry="unsupported", current_price=market_price or 0,
-                diluted_eps=company.get("dilutedEps"), enterprise_value=company.get("enterpriseValue"),
-                ebitda=company.get("ebitda"), revenue=company.get("revenue"), comparables=[],
-                historical_multiples={
-                    "pe": [item["value"] for item in company.get("historicalPe", [])],
-                },
-                input_observed_at=input_observed_at,
-                source=self.name, as_of=market_price_observed_at,
-            ))
-        industry, peers = industry_and_peers
-        company = self._metrics(symbol)
-        comparables = []
-        peer_observed_at = {}
-        for peer in peers:
-            values = self._metrics(peer)
-            peer_observed_at.update({
-                f"comparables.{peer}.{key}": value
-                for key, value in values.get("observedAt", {}).items()
-            })
-            comparables.append({
-                "symbol": peer, "pe": values.get("pe"),
-                "evToEbitda": _ratio(values.get("enterpriseValue"), values.get("ebitda")),
-                "evToRevenue": _ratio(values.get("enterpriseValue"), values.get("revenue")),
-            })
-        return calculate_valuation(ValuationInput(
-            symbol=symbol, industry=industry,
-            current_price=market_price or 0,
-            diluted_eps=company.get("dilutedEps"), enterprise_value=company.get("enterpriseValue"),
-            ebitda=company.get("ebitda"), revenue=company.get("revenue"),
-            comparables=comparables,
-            historical_multiples={
-                "pe": [item["value"] for item in company.get("historicalPe", [])],
-            },
-            input_observed_at={
-                **({"marketPrice": market_price_observed_at} if market_price_observed_at else {}),
-                **{f"company.{key}": value for key, value in company.get("observedAt", {}).items()},
-                **{
-                    f"company.historicalPe.{index}": item["observedAt"]
-                    for index, item in enumerate(company.get("historicalPe", []))
-                },
-                **peer_observed_at,
-            },
-            source=self.name,
-            as_of=market_price_observed_at or max(
-                [*company.get("observedAt", {}).values(), *peer_observed_at.values()], default=None,
-            ),
-        ))
-
-    def _metrics(self, symbol: str):
-        now = int(datetime.now(timezone.utc).timestamp())
-        data = json.loads(_read(
-            f"https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}",
-            params={
-                "symbol": symbol,
-                "type": "trailingDilutedEPS,trailingPeRatio,trailingEnterpriseValue,trailingEBITDA,trailingTotalRevenue",
-                "merge": "false", "period1": now - 366 * 24 * 60 * 60, "period2": now,
-            },
-            timeout=self.timeout,
-        ))
-        mapped = {}
-        keys = {
-            "trailingDilutedEPS": "dilutedEps", "trailingPeRatio": "pe",
-            "trailingEnterpriseValue": "enterpriseValue", "trailingEBITDA": "ebitda",
-            "trailingTotalRevenue": "revenue",
-        }
-        for series in data.get("timeseries", {}).get("result", []):
-            source_key = (series.get("meta", {}).get("type") or [None])[0]
-            values = series.get(source_key, [])
-            if source_key == "trailingPeRatio":
-                mapped["historicalPe"] = [{
-                    "value": item["reportedValue"]["raw"], "observedAt": item["asOfDate"],
-                } for item in values if item.get("reportedValue") and item.get("asOfDate")]
-            if values and source_key in keys:
-                mapped[keys[source_key]] = values[-1]["reportedValue"]["raw"]
-                observed_at = values[-1].get("asOfDate")
-                if observed_at:
-                    mapped.setdefault("observedAt", {})[keys[source_key]] = observed_at
-        return mapped
-
-
-def _ratio(numerator, denominator):
-    return numerator / denominator if numerator and denominator else None
 
 
 def _parse_provider_datetime(value) -> datetime:

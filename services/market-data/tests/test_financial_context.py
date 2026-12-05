@@ -393,12 +393,12 @@ def test_news_material_is_bounded_for_snapshot_and_model_context():
     assert len(context.news.items) == 30
 
 
-def test_disabled_valuation_source_is_an_explicit_gap():
+def test_missing_deterministic_valuation_inputs_are_an_explicit_gap():
     context = build_financial_context(
         "NVDA", NOW, quote_sources=[], history_sources=[], news_sources=[],
-        fundamentals_source=None, valuation_source=None,
+        fundamentals_source=None,
     )
-    assert {gap.capability: gap.reason for gap in context.gaps}["valuation"] == "source_disabled"
+    assert {gap.capability: gap.reason for gap in context.gaps}["valuation"] == "missing_fallback_inputs"
 
 
 def test_financial_context_preserves_reported_and_derived_evidence_chain():
@@ -423,7 +423,7 @@ def test_financial_context_preserves_reported_and_derived_evidence_chain():
     }
     context = build_financial_context(
         "NVDA", NOW, quote_sources=[], history_sources=[], news_sources=[],
-        fundamentals_source=Source("sec", fundamentals), valuation_source=None,
+        fundamentals_source=Source("sec", fundamentals),
     )
 
     facts = {fact.id: fact for fact in context.facts}
@@ -434,29 +434,6 @@ def test_financial_context_preserves_reported_and_derived_evidence_chain():
     assert flag.value["evidenceFactIds"] == ["fact:NVDA:reported:quarter:CY2026Q1:revenue"]
 
 
-def test_valuation_receives_adopted_quote_price_and_timestamp():
-    captured = {}
-
-    class ValuationSource:
-        name = "valuation"
-
-        def fetch_with_market_price(self, symbol, price, observed_at):
-            captured.update(symbol=symbol, price=price, observed_at=observed_at)
-            return type("Valuation", (), {
-                "model_dump": lambda self: {"current_multiples": {"pe": 30}},
-                "as_of": observed_at, "source": "valuation",
-            })()
-
-    context = build_financial_context(
-        "NVDA", NOW,
-        quote_sources=[Source("quote", Quote(price=150, observed_at=NOW, source_reference="quote://NVDA"))],
-        history_sources=[], news_sources=[], fundamentals_source=None, valuation_source=ValuationSource(),
-    )
-
-    assert captured == {"symbol": "NVDA", "price": 150, "observed_at": NOW.isoformat()}
-    assert context.valuation.model_dump()["current_multiples"] == {"pe": 30}
-
-
 def test_future_quote_is_rejected_before_source_adoption():
     now = datetime.now(timezone.utc)
     future = Quote(price=500, observed_at=now + timedelta(minutes=2), source_reference="https://example.com/bad")
@@ -464,4 +441,21 @@ def test_future_quote_is_rejected_before_source_adoption():
     context = build_financial_context("NVDA", now, [Source("future", future), Source("backup", previous)], [], [], None)
     assert context.quote.adopted_source == "backup"
     assert context.quote.sources[0].error == "future_quote_timestamp"
-    assert [f.value for f in context.facts if f.type == "quote"] == [150]
+    quotes = [f for f in context.facts if f.type == "quote"]
+    assert [f.value for f in quotes] == [150]
+    legacy_id = f"fact:NVDA:quote:backup:{previous.observed_at.isoformat()}"
+    assert quotes[0].id.startswith(legacy_id + ":v2:")
+    assert datetime.fromisoformat(quotes[0].fetchedAt) >= previous.observed_at
+
+
+def test_web_search_remains_eligible_with_two_configured_sources():
+    _, _, eligibility = search_news_facts(
+        "NVDA", NOW, [Source("alpaca", []), Source("google-news", error=RuntimeError("offline"))],
+        include_eligibility=True,
+    )
+    assert eligibility == {
+        "eligible": True, "normalizedQuery": "NVDA",
+        "reasons": [{"source": "alpaca", "reason": "empty"}, {"source": "google-news", "reason": "unavailable"}],
+    }
+    _, _, empty = search_news_facts("NVDA", NOW, [], include_eligibility=True)
+    assert empty["eligible"] is False

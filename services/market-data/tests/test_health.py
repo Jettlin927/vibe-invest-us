@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.adapters.sources import (
-    _PinnedHTTPConnection, YahooValuationSource, _diagnose, configure_diagnostics, read_document_page,
+    _PinnedHTTPConnection, _diagnose, configure_diagnostics, read_document_page,
     validate_document_url,
 )
 from app.domain.models import Quote
@@ -127,53 +127,6 @@ def test_technical_endpoints_publish_scope_and_pagination_contracts():
     assert schema["paths"]["/v1/price-window"]["post"]["operationId"] == "getPriceWindow"
 
 
-def test_yahoo_valuation_preserves_each_metric_fact_date(monkeypatch):
-    payload = {"timeseries": {"result": [{
-        "meta": {"type": ["trailingDilutedEPS"]},
-        "trailingDilutedEPS": [{
-            "asOfDate": "2026-07-31", "reportedValue": {"raw": 4.2},
-        }],
-    }, {
-        "meta": {"type": ["trailingEnterpriseValue"]},
-        "trailingEnterpriseValue": [{
-            "asOfDate": "2026-08-12", "reportedValue": {"raw": 500},
-        }],
-    }, {
-        "meta": {"type": ["trailingPeRatio"]},
-        "trailingPeRatio": [
-            {"asOfDate": "2025-08-12", "reportedValue": {"raw": 24}},
-            {"asOfDate": "2026-08-12", "reportedValue": {"raw": 28}},
-        ],
-    }]}}
-    monkeypatch.setattr("app.adapters.sources._read", lambda *args, **kwargs: json.dumps(payload))
-
-    metrics = YahooValuationSource()._metrics("NVDA")
-
-    assert metrics["observedAt"] == {
-        "dilutedEps": "2026-07-31", "enterpriseValue": "2026-08-12", "pe": "2026-08-12",
-    }
-    assert metrics["historicalPe"] == [
-        {"value": 24, "observedAt": "2025-08-12"},
-        {"value": 28, "observedAt": "2026-08-12"},
-    ]
-
-
-def test_yahoo_valuation_without_quote_uses_latest_input_fact_date(monkeypatch):
-    source = YahooValuationSource()
-    monkeypatch.setattr(source, "_metrics", lambda symbol: {
-        "dilutedEps": 4, "pe": 28, "enterpriseValue": 500,
-        "ebitda": 25, "revenue": 100,
-        "observedAt": {"dilutedEps": "2026-07-31", "pe": "2026-08-12"},
-    })
-
-    result = source.fetch_with_market_price("NVDA", None, None)
-
-    assert result.as_of == "2026-08-12"
-    assert "marketPrice" not in result.input_observed_at
-    assert result.input_observed_at["company.dilutedEps"] == "2026-07-31"
-    assert result.input_observed_at["comparables.AMD.pe"] == "2026-08-12"
-
-
 def test_financial_overview_hides_xbrl_mapping_and_returns_official_facts(monkeypatch):
     from app.domain.models import AtomicFact, FactQueryResult
     expected = FactQueryResult(facts=[AtomicFact(
@@ -232,7 +185,7 @@ def test_valuation_evidence_http_returns_host_calculated_facts_and_method_states
             evidenceLevel="deterministic_valuation",
         )],
     )
-    monkeypatch.setattr("app.service.financial_data.valuation_evidence_result", lambda symbol, now, quote, source, fundamentals, history: expected)
+    monkeypatch.setattr("app.service.financial_data.valuation_evidence_result", lambda symbol, now, quote, fundamentals, history: expected)
 
     response = TestClient(app).post("/v1/valuation-evidence", params={"symbol": "nvda"})
 
@@ -243,29 +196,6 @@ def test_valuation_evidence_http_returns_host_calculated_facts_and_method_states
     assert response.json()["facts"][0]["evidenceLevel"] == "deterministic_valuation"
     assert "targetPrice" not in response.json()["methods"]["dcf"]
 
-
-def test_valuation_evidence_result_combines_input_and_method_facts_once():
-    from app.service.context import valuation_evidence_result
-    from app.domain.valuation import ValuationInput, calculate_valuation
-
-    class ValuationSource:
-        name = "test-valuation"
-
-        def fetch_with_market_price(self, symbol, price, observed_at):
-            return calculate_valuation(ValuationInput(
-                symbol=symbol, industry="semiconductor", current_price=120,
-                diluted_eps=4, enterprise_value=500, ebitda=25, revenue=100,
-                comparables=[{"symbol": "AMD", "pe": 28, "evToEbitda": 18}],
-                source="test-valuation", as_of="2026-08-12T14:30:00Z",
-            ))
-
-    result = valuation_evidence_result(
-        "NVDA", datetime(2026, 8, 13, tzinfo=timezone.utc), [], ValuationSource(),
-    )
-
-    assert [fact.type for fact in result.facts] == [
-        "valuation_inputs", "deterministic_valuation", "deterministic_valuation",
-    ]
 
 
 def test_filing_document_http_uses_sec_adapter_and_returns_bounded_page(monkeypatch):
