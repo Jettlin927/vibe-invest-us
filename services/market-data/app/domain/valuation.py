@@ -13,6 +13,20 @@ from app.domain.models import AtomicFact
 SANITY_BOUNDS = {"pe": 100.0, "evToEbitda": 60.0, "evToRevenue": 25.0}
 
 
+COMPARABLES = {
+    "NVDA": ("semiconductor", ["AMD", "AVGO", "QCOM"]),
+    "AMD": ("semiconductor", ["NVDA", "AVGO", "QCOM"]),
+    "AVGO": ("semiconductor", ["NVDA", "AMD", "QCOM"]),
+    "QCOM": ("semiconductor", ["NVDA", "AMD", "AVGO"]),
+    "SNDK": ("semiconductor", ["MU", "WDC", "STX"]),
+    "CRM": ("saas", ["NOW", "ADBE", "ORCL"]),
+    "NOW": ("saas", ["CRM", "ADBE", "ORCL"]),
+    "ADBE": ("saas", ["CRM", "NOW", "ORCL"]),
+    "ORCL": ("saas", ["CRM", "NOW", "ADBE"]),
+    "NET": ("saas", ["AKAM", "DDOG", "ZS"]),
+}
+
+
 class ValuationInput(BaseModel):
     symbol: str
     industry: str

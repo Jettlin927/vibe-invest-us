@@ -1,6 +1,7 @@
+from typing import Union
 from datetime import date, datetime, timedelta, timezone
 from typing import Literal, List, Optional
-from app.adapters.sources import SecFilingSource, html_to_text, read_limited_document, search_web
+from app.adapters.sources import SecFilingSource, SourceCoolingDown, html_to_text, read_limited_document, search_web
 from app.service.context import (
     build_financial_context, company_event_facts, read_news_document_fact,
     filing_document_page, financial_metric_series_result, financial_overview_facts, search_news_facts,
@@ -8,7 +9,7 @@ from app.service.context import (
     technical_indicator_facts, web_search_lead_facts, valuation_evidence_result,
     _first_available_chain,
 )
-from app.domain.models import AtomicFact, FactQueryResult, FilingDocumentResult, FinancialContext, FinancialOverviewResult, NewsDocumentResult, PaginatedFactResult, PriceWindowResult, QuoteBatch, QuoteSnapshot, SourceStatus, TechnicalEvidenceResult, ValuationEvidenceResult
+from app.domain.models import AtomicFact, DataGap, TechnicalEvidenceGap, FactQueryResult, FilingDocumentResult, FinancialContext, FinancialOverviewResult, NewsDocumentResult, PaginatedFactResult, PriceWindowResult, QuoteBatch, QuoteSnapshot, SourceStatus, TechnicalEvidenceResult, ValuationEvidenceResult
 from app.adapters.config import build_sources, load_source_config
 from app.service.quote_scheduler import _FairBatchScheduler
 
@@ -49,11 +50,11 @@ def financial_context(symbol: str) -> FinancialContext:
 
 
 def financial_overview(symbol: str) -> FinancialOverviewResult:
-    overview, facts, sources = financial_overview_facts(
+    overview, facts, sources, gaps = financial_overview_facts(
         symbol.strip().upper(), datetime.now(timezone.utc),
         next(iter(build_sources(source_config, "fundamentals")), None),
     )
-    return FinancialOverviewResult(overview=overview, facts=facts, sources=sources)
+    return FinancialOverviewResult(overview=overview, facts=facts, sources=sources, gaps=gaps)
 
 
 def financial_metric_series_endpoint(symbol: str, metric: str, cursor: Optional[str] = None) -> PaginatedFactResult:
@@ -68,6 +69,7 @@ def valuation_evidence_endpoint(symbol: str) -> ValuationEvidenceResult:
         symbol, datetime.now(timezone.utc), build_sources(source_config, "quote"),
         next(iter(build_sources(source_config, "valuation")), None),
         next(iter(build_sources(source_config, "fundamentals")), None),
+        build_sources(source_config, "history"),
     )
 
 
@@ -95,7 +97,21 @@ def news_document(candidate: AtomicFact) -> NewsDocumentResult:
     def reader(url: str, max_bytes: int):
         return read_limited_document(url, max_bytes, timeout=10)
 
-    payload, _content_type, _truncated, _final_url = reader(candidate.sourceReference, 65536)
+    try:
+        payload, _content_type, _truncated, _final_url = reader(candidate.sourceReference, 65536)
+    except (ValueError, OSError) as error:
+        reason = str(error) if isinstance(error, ValueError) else "news_document_http_status"
+        if reason not in {
+            "news_document_http_status", "news_document_redirect_invalid", "news_document_redirect_limit",
+            "news_document_content_type_not_allowed", "news_document_url_not_public",
+        }:
+            raise
+        return NewsDocumentResult(
+            facts=[], excerpt="",
+            sources=[SourceStatus(source=candidate.source, status="failed", error=reason, item_count=0)],
+            gaps=[DataGap(capability="news_document", reason=reason,
+                          category="source_unavailable" if reason == "news_document_http_status" else "capability_missing")],
+        )
     text = html_to_text(payload)
     fact = read_news_document_fact(
         candidate, datetime.now(timezone.utc),
@@ -107,9 +123,16 @@ def news_document(candidate: AtomicFact) -> NewsDocumentResult:
 
 
 def web_search(query: str) -> FactQueryResult:
-    facts = web_search_lead_facts(
-        query, datetime.now(timezone.utc), lambda normalized: search_web(normalized, timeout=10),
-    )
+    try:
+        facts = web_search_lead_facts(
+            query, datetime.now(timezone.utc), lambda normalized: search_web(normalized, timeout=3),
+        )
+    except (OSError, SourceCoolingDown) as error:
+        reason = "source_cooldown" if isinstance(error, SourceCoolingDown) else "web_search_unavailable"
+        return FactQueryResult(facts=[], sources=[SourceStatus(
+            source="bing-web-search", status="unavailable" if reason == "source_cooldown" else "failed",
+            item_count=0, error=reason,
+        )], gaps=[DataGap(capability="web_search", reason=reason, category="source_unavailable")])
     return FactQueryResult(facts=facts, sources=[SourceStatus(
         source="bing-web-search", status="ok" if facts else "empty", item_count=len(facts),
     )])
@@ -145,7 +168,7 @@ def technical_indicators(
 
 def technical_evidence(
     symbol: str, start_date: Optional[date] = None, end_date: Optional[date] = None,
-) -> TechnicalEvidenceResult:
+) -> Union[TechnicalEvidenceResult, TechnicalEvidenceGap]:
     end = end_date or datetime.now(timezone.utc).date()
     start = start_date or end - timedelta(days=550)
     return technical_evidence_result(

@@ -44,6 +44,8 @@ export type ResearchCapabilityOptions = {
   ) => Promise<unknown>
 }
 
+const marketBenchmarks = new Set(['SPY', 'QQQ'])
+
 export function createResearchToolExecutor(
   options: ResearchCapabilityOptions,
   scope: { symbols?: string[] } = {},
@@ -95,7 +97,7 @@ export function createResearchToolExecutor(
           || symbols.some((item) => !/^[A-Z][A-Z0-9.-]{0,9}$/.test(item))) {
           throw new Error('quote_symbols_invalid')
         }
-        if (allowedSymbols.size && symbols.some((item) => !allowedSymbols.has(item))) {
+        if (allowedSymbols.size && symbols.some((item) => !allowedSymbols.has(item) && !marketBenchmarks.has(item))) {
           throw new Error('tool_symbol_not_allowed')
         }
         if (!options.fetchMarketQuotes) return run(async () => ({
@@ -118,8 +120,9 @@ export function createResearchToolExecutor(
           ? [...new Set(record.symbols.flatMap((item) => (
             typeof item === 'string' && item.trim() ? [item.trim().toUpperCase()] : []
           )))] : []
-        if (symbols.length < 2 || symbols.length > 5) throw new Error('comparison_symbols_invalid')
-        if (allowedSymbols.size && symbols.some((item) => !allowedSymbols.has(item))) {
+        if (symbols.length < 2 || symbols.length > 5
+          || symbols.some((item) => !/^[A-Z][A-Z0-9.-]{0,9}$/.test(item))) throw new Error('comparison_symbols_invalid')
+        if (allowedSymbols.size && symbols.some((item) => !allowedSymbols.has(item) && !marketBenchmarks.has(item))) {
           throw new Error('tool_symbol_not_allowed')
         }
         return run(async () => {

@@ -117,7 +117,7 @@ export type PiAgentAdapterStreamFn = (
     messages: PiAgentAdapterMessage[]
     tools?: PiAgentAdapterTool[]
   },
-  options?: { signal?: AbortSignal; apiKey?: string },
+  options?: { signal?: AbortSignal; apiKey?: string; structured?: 'json' | 'tool' },
 ) => PiAgentAdapterStream | Promise<PiAgentAdapterStream>
 
 export type PiAgentAdapterState = {

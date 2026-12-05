@@ -1,34 +1,37 @@
 import re
 from datetime import date
 from hashlib import sha256
+from math import isclose, isfinite
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 
 FIELD_SPECS = {
     "revenue": (["RevenueFromContractWithCustomerExcludingAssessedTax",
-                 "RevenueFromContractWithCustomerIncludingAssessedTax", "Revenues"], "USD", "flow"),
-    "gross_profit": (["GrossProfit"], "USD", "flow"),
-    "operating_income": (["OperatingIncomeLoss"], "USD", "flow"),
-    "net_income": (["NetIncomeLoss"], "USD", "flow"),
-    "eps_diluted": (["EarningsPerShareDiluted"], "USD/shares", "flow"),
+                 "RevenueFromContractWithCustomerIncludingAssessedTax", "Revenues"], "USD", "additive"),
+    "gross_profit": (["GrossProfit"], "USD", "additive"),
+    "operating_income": (["OperatingIncomeLoss"], "USD", "additive"),
+    "depreciation_amortization": (["DepreciationDepletionAndAmortization", "DepreciationDepletionAndAmortizationPropertyPlantAndEquipment"], "USD", "additive"),
+    "net_income": (["NetIncomeLoss"], "USD", "additive"),
+    "eps_diluted": (["EarningsPerShareDiluted"], "USD/shares", "ratio"),
     "operating_cash_flow": (
-        ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByOperatingActivities"], "USD", "flow",
+        ["NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByOperatingActivities"], "USD", "additive",
     ),
     "capex": (
-        ["PaymentsToAcquirePropertyPlantAndEquipment", "PaymentsForProceedsFromPropertyPlantAndEquipment"],
-        "USD", "flow",
+        ["PaymentsToAcquireProductiveAssets", "PaymentsToAcquirePropertyPlantAndEquipment",
+         "PaymentsForProceedsFromPropertyPlantAndEquipment"],
+        "USD", "additive",
     ),
     "cash": (["CashAndCashEquivalentsAtCarryingValue", "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"], "USD", "instant"),
-    "debt": (["ShortAndLongTermDebtTotal", "LongTermDebtAndFinanceLeaseObligations"], "USD", "instant"),
+    "debt": (["ShortAndLongTermDebtTotal", "LongTermDebtAndFinanceLeaseObligations", "LongTermDebtAndCapitalLeaseObligations", "LongTermDebt"], "USD", "instant"),
     "accounts_receivable": (["AccountsReceivableNetCurrent", "AccountsNotesAndLoansReceivableNetCurrent"], "USD", "instant"),
     "inventory": (["InventoryNet"], "USD", "instant"),
-    "diluted_shares": (["WeightedAverageNumberOfDilutedSharesOutstanding"], "shares", "flow"),
+    "diluted_shares": (["WeightedAverageNumberOfDilutedSharesOutstanding"], "shares", "average"),
 }
 
-FLOW_FIELDS = {name for name, spec in FIELD_SPECS.items() if spec[2] == "flow"}
+FLOW_FIELDS = tuple(name for name, spec in FIELD_SPECS.items() if spec[2] == "additive")
 TTM_FIELDS = (
     "revenue", "gross_profit", "operating_income", "net_income", "eps_diluted",
-    "operating_cash_flow", "capex",
+    "operating_cash_flow", "capex", "depreciation_amortization",
 )
 TTM_OUTPUT_FIELDS = (*TTM_FIELDS, "free_cash_flow", "gross_margin", "operating_margin", "operating_cash_flow_margin", "fcf_margin")
 
@@ -40,10 +43,17 @@ def build_financials(symbol: str, gaap: Dict[str, Any], source_reference: str) -
         field: _reported_values(gaap, tags, unit, kind)
         for field, (tags, unit, kind) in FIELD_SPECS.items()
     }
-    _align_periods_by_end_date(reported)
+    gaps = []
+    _combine_debt(gaap, reported)
+    for field, values in reported.items():
+        for key, item in list(values.items()):
+            value = item["val"]
+            if not isinstance(value, (int, float)) or not isfinite(value) or (field == "diluted_shares" and value <= 0):
+                del values[key]
+                _metric_gap(gaps, "metric_invariant_violation", "positive_shares" if field == "diluted_shares" else "finite_value", field, key[1])
     all_reported_facts = _reported_fact_records(normalized_symbol, reported, source_reference)
-    _derive_discrete_quarter_flows(reported)
-    _derive_fiscal_year_end_quarters(reported)
+    _derive_discrete_quarter_flows(reported, gaps)
+    _derive_fiscal_year_end_quarters(reported, gaps)
     quarter_keys = _period_keys(reported, "quarter", 8)
     annual_keys = _period_keys(reported, "annual", 5)
     reported_facts = [
@@ -59,8 +69,10 @@ def build_financials(symbol: str, gaap: Dict[str, Any], source_reference: str) -
         _period(normalized_symbol, "annual", key, reported, source_reference)
         for key in annual_keys
     ]
-    ttm = _ttm(normalized_symbol, quarters, source_reference)
-    derived_metrics = _derived_metrics(normalized_symbol, quarters, annuals, ttm, source_reference)
+    ttm = _ttm(normalized_symbol, quarters, source_reference, gaps)
+    if ttm.get("status") == "available" and ttm["values"]["free_cash_flow"]["status"] == "missing":
+        _metric_gap(gaps, "metric_coverage", "capability_missing", "free_cash_flow", ttm["through_period"])
+    derived_metrics = _derived_metrics(normalized_symbol, quarters, annuals, ttm, source_reference, gaps)
     quality_flags = _quality_flags(normalized_symbol, quarters, derived_metrics, source_reference)
     return {
         "quarters": quarters,
@@ -69,66 +81,71 @@ def build_financials(symbol: str, gaap: Dict[str, Any], source_reference: str) -
         "derived_metrics": derived_metrics,
         "quality_flags": quality_flags,
         "reported_facts": reported_facts,
+        "gaps": gaps,
         "sourceReference": source_reference,
     }
 
 
 def _reported_values(gaap: Dict[str, Any], tags: List[str], unit: str, kind: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
-    candidates = []
-    for tag in tags:
+    result = {}
+    for priority, tag in enumerate(tags):
         for item in gaap.get(tag, {}).get("units", {}).get(unit, []):
             if item.get("form") not in {"10-Q", "10-Q/A", "10-K", "10-K/A"} or item.get("val") is None:
                 continue
             frame = str(item.get("frame") or "").removesuffix("I")
-            scope = None
             if re.fullmatch(r"(?:CY|FY)\d{4}Q[1-4]", frame):
                 scope = "quarter"
-            elif re.fullmatch(r"(?:CY|FY)\d{4}", frame) and item.get("fp") == "FY":
+            elif item.get("fp") == "FY":
                 scope = "annual"
-            elif item.get("fy") and item.get("fp") in {"Q1", "Q2", "Q3"}:
-                frame = f"FY{item['fy']}{item['fp']}"
+            elif item.get("fp") in {"Q1", "Q2", "Q3"}:
                 scope = "quarter"
-            elif item.get("fy") and item.get("fp") == "FY":
-                frame = f"FY{item['fy']}"
-                scope = "annual"
-            if scope is None:
+            else:
                 continue
             period = _period_from_end(item.get("end"), scope)
             if period is None:
                 continue
-            duration_kind = _duration_kind(item, scope) if kind == "flow" else "instant"
-            if duration_kind is None:
+            duration = "instant" if kind == "instant" else _duration_kind(item, scope)
+            if duration is None:
                 continue
-            item = {**item, "_duration_kind": duration_kind}
-            raw_scope = "ytd" if duration_kind == "ytd" else scope
-            item["_fact_scope"] = raw_scope
-            candidates.append((scope, period, item))
-
-    result: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    for scope, period, item in candidates:
-        key = (scope, period)
-        current = result.get(key)
-        if current is None or (item.get("filed", ""), item.get("end", "")) > (
-            current.get("filed", ""), current.get("end", ""),
-        ):
-            result[key] = item
-    return result
+            if duration == "ytd":
+                scope = "ytd"
+            rank = (
+                str(item.get("end") or ""), -priority, str(item.get("filed") or ""),
+                str(item.get("accn") or ""), str(item.get("start") or ""), str(item["val"]),
+            )
+            key = (scope, period)
+            if key not in result or rank > result[key]["_rank"]:
+                result[key] = {**item, "_duration_kind": duration, "_fact_scope": scope, "_rank": rank}
+    return dict(sorted(result.items()))
 
 
-def _align_periods_by_end_date(reported: Dict[str, Dict[Tuple[str, str], Dict[str, Any]]]) -> None:
-    canonical = {}
-    for values in reported.values():
-        for (scope, period), item in values.items():
-            key = (scope, item.get("end"))
-            current = canonical.get(key)
-            if current is None or (period.startswith("CY") and current.startswith("FY")):
-                canonical[key] = period
-    for field, values in reported.items():
-        aligned = {}
-        for (scope, period), item in values.items():
-            target = canonical.get((scope, item.get("end")), period)
-            aligned[(scope, target)] = item
-        reported[field] = aligned
+def _combine_debt(gaap, reported):
+    current = _reported_values(gaap, ["LongTermDebtCurrent", "ShortTermBorrowings",
+                                      "LongTermDebtAndFinanceLeaseObligationsCurrent"], "USD", "instant")
+    noncurrent = _reported_values(gaap, ["LongTermDebtNoncurrent", "LongTermDebt",
+                                         "LongTermDebtAndFinanceLeaseObligationsNoncurrent",
+                                         "ConvertibleNotesPayableNoncurrent"], "USD", "instant")
+    for key, item in noncurrent.items():
+        if key in reported["debt"]:
+            continue
+        short = current.get(key)
+        if short and short.get("end") != item.get("end"):
+            continue
+        # Some issuers omit the current portion when it is zero. Only combine matching balance-sheet dates.
+        reported["debt"][key] = {**item, "val": item["val"] + (short["val"] if short else 0)}
+
+
+def _metric_gap(gaps, capability, reason, metric, period):
+    gap = {"capability": capability, "reason": reason, "details": {"metric": metric, "period": period}}
+    if gap not in gaps:
+        gaps.append(gap)
+
+
+def _elapsed_days(start, end):
+    try:
+        return (date.fromisoformat(end) - date.fromisoformat(start)).days
+    except (TypeError, ValueError):
+        return -1
 
 
 def _duration_kind(item: Dict[str, Any], scope: str) -> Optional[str]:
@@ -147,54 +164,70 @@ def _duration_kind(item: Dict[str, Any], scope: str) -> Optional[str]:
     return None
 
 
-def _derive_discrete_quarter_flows(reported: Dict[str, Dict[Tuple[str, str], Dict[str, Any]]]) -> None:
-    for field in FLOW_FIELDS:
-        values = reported[field]
-        raw_quarters = sorted(
-            (item for (scope, _period), item in values.items() if scope == "quarter"),
-            key=lambda item: (item.get("end", ""), item.get("filed", "")),
-        )
-        for item in raw_quarters:
-            if item.get("_duration_kind") != "ytd":
-                continue
+def _derive_discrete_quarter_flows(reported, gaps):
+    for field, values in reported.items():
+        cumulative = [(period, item) for (scope, period), item in values.items() if scope == "ytd"]
+        if field not in FLOW_FIELDS:
+            for period, _ in cumulative:
+                if ("quarter", period) not in values:
+                    _metric_gap(gaps, "fundamentals", "period_scope_ambiguous", field, period)
+            continue
+        baselines = [*cumulative, *((period, item) for (scope, period), item in values.items() if scope == "quarter")]
+        for period, item in cumulative:
+            start, end = item.get("start"), item.get("end")
             previous = max((
-                candidate for candidate in raw_quarters
-                if candidate.get("start") == item.get("start")
-                and candidate.get("end", "") < item.get("end", "")
-            ), key=lambda candidate: candidate.get("end", ""), default=None)
-            key = ("quarter", _period_from_end(item.get("end"), "quarter"))
-            if previous is None:
-                values.pop(key, None)
+                (candidate_period, candidate) for candidate_period, candidate in baselines
+                if candidate.get("start") == start and candidate["end"] < end
+            ), key=lambda pair: pair[1]["end"], default=None)
+            key = ("quarter", period)
+            if previous is None or not _consecutive_quarters([period, previous[0]]) or not (
+                70 <= _elapsed_days(previous[1]["end"], end) <= 115
+            ):
+                if key not in values:
+                    _metric_gap(gaps, "fundamentals", "period_scope_ambiguous", field, period)
+                continue
+            base = previous[1]
+            discrete = item["val"] - base["val"]
+            if key in values:
+                direct = values[key]
+                # Compare only identical periods in the same filing; restatements can legitimately differ.
+                if (direct.get("filed") == item.get("filed") and direct["end"] == end
+                    and _elapsed_days(base["end"], direct.get("start")) == 1
+                    and not isclose(direct["val"], discrete, rel_tol=0.001, abs_tol=1)):
+                    del values[key]
+                    _metric_gap(gaps, "metric_invariant_violation", "ytd_quarter_sum", field, period)
                 continue
             values[key] = {
-                **item, "val": item["val"] - previous["val"], "_duration_kind": "derived_discrete",
-                "_input_fact_ids": [previous["_fact_id"], item["_fact_id"]],
+                **item, "val": discrete, "start": date.fromordinal(date.fromisoformat(base["end"]).toordinal() + 1).isoformat(),
+                "_duration_kind": "derived_discrete", "_input_fact_ids": [base["_fact_id"], item["_fact_id"]],
             }
 
 
-def _derive_fiscal_year_end_quarters(reported: Dict[str, Dict[Tuple[str, str], Dict[str, Any]]]) -> None:
+def _derive_fiscal_year_end_quarters(reported, gaps):
     for field in FLOW_FIELDS:
         values = reported[field]
         annuals = [item for (scope, _period), item in values.items() if scope == "annual"]
         for annual in annuals:
             target_period = _period_from_end(annual.get("end"), "quarter")
-            if target_period is None or ("quarter", target_period) in values:
+            if target_period is None or ("quarter", target_period) in values or not annual.get("start"):
                 continue
             quarters = sorted((
-                item for (scope, _period), item in values.items()
-                if scope == "quarter"
-                and item.get("_duration_kind") in {"discrete", "derived_discrete"}
-                and annual.get("start", "") <= item.get("start", "")
-                and item.get("end", "") < annual.get("end", "")
-            ), key=lambda item: item.get("end", ""))
-            if len(quarters) != 3:
+                (period, item) for (scope, period), item in values.items()
+                if scope == "quarter" and item.get("start")
+                and annual["start"] <= item["start"] <= item["end"] < annual["end"]
+            ), key=lambda pair: pair[1]["end"])
+            if len(quarters) != 3 or not _consecutive_quarters([target_period, *(period for period, _ in reversed(quarters))]):
+                _metric_gap(gaps, "fundamentals", "period_scope_ambiguous", field, target_period)
                 continue
-            input_fact_ids = [
-                annual["_fact_id"],
-                *[fact_id for item in quarters for fact_id in _source_fact_ids(item)],
-            ]
+            inputs = [item for _, item in quarters]
+            if inputs[0]["start"] != annual["start"] or any(
+                _elapsed_days(left["end"], right["start"]) != 1 for left, right in zip(inputs, inputs[1:])
+            ) or not 70 <= _elapsed_days(inputs[-1]["end"], annual["end"]) <= 115:
+                _metric_gap(gaps, "fundamentals", "period_scope_ambiguous", field, target_period)
+                continue
+            input_fact_ids = [annual["_fact_id"], *[fact_id for item in inputs for fact_id in _source_fact_ids(item)]]
             values[("quarter", target_period)] = {
-                **annual, "val": annual["val"] - sum(item["val"] for item in quarters),
+                **annual, "val": annual["val"] - sum(item["val"] for item in inputs),
                 "frame": target_period, "_duration_kind": "derived_discrete",
                 "_input_fact_ids": list(dict.fromkeys(input_fact_ids)),
             }
@@ -218,14 +251,17 @@ def _period_keys(reported: Dict[str, Dict[Tuple[str, str], Dict[str, Any]]], sco
         period
         for values in reported.values()
         for (candidate_scope, period) in values
-        if candidate_scope == scope
+        if candidate_scope == scope or (scope == "quarter" and candidate_scope == "ytd")
     }
     return sorted(keys, reverse=True)[:limit]
 
 
 def _period(symbol: str, scope: str, period: str, reported: Dict[str, Dict[Tuple[str, str], Dict[str, Any]]], source_reference: str) -> Dict[str, Any]:
     values = {}
-    observations = []
+    observations = [
+        values[("ytd", period)]["end"] for values in reported.values()
+        if scope == "quarter" and ("ytd", period) in values
+    ]
     for field in FIELD_SPECS:
         item = reported[field].get((scope, period))
         if item is None and scope == "annual" and FIELD_SPECS[field][2] == "instant":
@@ -279,14 +315,18 @@ def _source_fact_ids(item: Dict[str, Any]) -> List[str]:
     return item.get("_input_fact_ids") or [item["_fact_id"]]
 
 
-def _ttm(symbol: str, quarters: List[Dict[str, Any]], source_reference: str) -> Dict[str, Any]:
+def _ttm(symbol: str, quarters: List[Dict[str, Any]], source_reference: str, gaps) -> Dict[str, Any]:
     if len(quarters) < 4:
         return {
             "status": "unavailable", "reason": "fewer_than_four_quarters",
             "values": {field: {"status": "missing", "value": None} for field in TTM_OUTPUT_FIELDS},
         }
     selected = quarters[:4]
-    if not _consecutive_quarters([period["period"] for period in selected]):
+    if not _consecutive_quarters([period["period"] for period in selected]) or any(
+        not 70 <= _elapsed_days(previous["observed_at"], current["observed_at"]) <= 115
+        for current, previous in zip(selected, selected[1:])
+    ):
+        _metric_gap(gaps, "metric_invariant_violation", "non_consecutive_quarters", "ttm", selected[0]["period"])
         return {
             "status": "unavailable", "reason": "non_consecutive_quarters",
             "values": {field: {"status": "missing", "value": None} for field in TTM_OUTPUT_FIELDS},
@@ -304,18 +344,18 @@ def _ttm(symbol: str, quarters: List[Dict[str, Any]], source_reference: str) -> 
             "fact_id": fact_id, "input_fact_ids": input_fact_ids,
             "source_reference": source_reference,
         }
-    _add_calculated_cells(symbol, "ttm", selected[0]["period"], values, source_reference)
+    _add_calculated_cells(symbol, "ttm", selected[0]["period"], values, source_reference, gaps)
     return {
         "status": "available", "through_period": selected[0]["period"],
         "periods": [period["period"] for period in selected], "values": values,
     }
 
 
-def _derived_metrics(symbol: str, quarters: List[Dict[str, Any]], annuals: List[Dict[str, Any]], ttm: Dict[str, Any], source_reference: str) -> List[Dict[str, Any]]:
+def _derived_metrics(symbol: str, quarters: List[Dict[str, Any]], annuals: List[Dict[str, Any]], ttm: Dict[str, Any], source_reference: str, gaps) -> List[Dict[str, Any]]:
     metrics = []
     for periods in (quarters, annuals):
         for index, period in enumerate(periods):
-            _add_period_metrics(symbol, period, periods, index, metrics, source_reference)
+            _add_period_metrics(symbol, period, periods, index, metrics, source_reference, gaps)
     if ttm.get("status") == "available":
         values = ttm["values"]
         for metric in TTM_OUTPUT_FIELDS:
@@ -325,9 +365,9 @@ def _derived_metrics(symbol: str, quarters: List[Dict[str, Any]], annuals: List[
     return metrics
 
 
-def _add_period_metrics(symbol: str, period: Dict[str, Any], periods: List[Dict[str, Any]], index: int, metrics: List[Dict[str, Any]], source_reference: str) -> None:
+def _add_period_metrics(symbol: str, period: Dict[str, Any], periods: List[Dict[str, Any]], index: int, metrics: List[Dict[str, Any]], source_reference: str, gaps) -> None:
     values = period["values"]
-    _add_calculated_cells(symbol, period["scope"], period["period"], values, source_reference)
+    _add_calculated_cells(symbol, period["scope"], period["period"], values, source_reference, gaps)
     for metric in ("gross_margin", "operating_margin", "operating_cash_flow_margin", "free_cash_flow", "fcf_margin"):
         cell = values.get(metric, {})
         if cell.get("status") == "available":
@@ -338,7 +378,7 @@ def _add_period_metrics(symbol: str, period: Dict[str, Any], periods: List[Dict[
         "accounts_receivable": "accounts_receivable", "inventory": "inventory",
         "capex": "capex", "diluted_shares": "share_count",
     }
-    if period["scope"] == "quarter" and index + 1 < len(periods):
+    if period["scope"] == "quarter" and index + 1 < len(periods) and _consecutive_quarters([period["period"], periods[index + 1]["period"]]):
         for field in ("revenue", "net_income", "eps_diluted"):
             _append_growth(symbol, period, periods[index + 1], field, f"{comparisons[field]}_qoq", metrics, source_reference)
     prior_period = _prior_year(period["period"])
@@ -348,10 +388,10 @@ def _add_period_metrics(symbol: str, period: Dict[str, Any], periods: List[Dict[
             _append_growth(symbol, period, previous, field, f"{label}_yoy", metrics, source_reference)
 
 
-def _add_calculated_cells(symbol: str, scope: str, period: str, values: Dict[str, Any], source_reference: str) -> None:
-    _add_ratio_cell(symbol, scope, period, values, "gross_margin", "gross_profit", "revenue", source_reference)
-    _add_ratio_cell(symbol, scope, period, values, "operating_margin", "operating_income", "revenue", source_reference)
-    _add_ratio_cell(symbol, scope, period, values, "operating_cash_flow_margin", "operating_cash_flow", "revenue", source_reference)
+def _add_calculated_cells(symbol: str, scope: str, period: str, values: Dict[str, Any], source_reference: str, gaps) -> None:
+    _add_ratio_cell(symbol, scope, period, values, "gross_margin", "gross_profit", "revenue", source_reference, gaps)
+    _add_ratio_cell(symbol, scope, period, values, "operating_margin", "operating_income", "revenue", source_reference, gaps)
+    _add_ratio_cell(symbol, scope, period, values, "operating_cash_flow_margin", "operating_cash_flow", "revenue", source_reference, gaps)
     ocf, capex = values.get("operating_cash_flow", {}), values.get("capex", {})
     if ocf.get("status") == "available" and capex.get("status") == "available":
         input_fact_ids = [ocf["fact_id"], capex["fact_id"]]
@@ -363,17 +403,22 @@ def _add_calculated_cells(symbol: str, scope: str, period: str, values: Dict[str
         }
     else:
         values["free_cash_flow"] = {"status": "missing", "value": None}
-    _add_ratio_cell(symbol, scope, period, values, "fcf_margin", "free_cash_flow", "revenue", source_reference)
+    _add_ratio_cell(symbol, scope, period, values, "fcf_margin", "free_cash_flow", "revenue", source_reference, gaps)
 
 
-def _add_ratio_cell(symbol: str, scope: str, period: str, values: Dict[str, Any], metric: str, numerator: str, denominator: str, source_reference: str) -> None:
+def _add_ratio_cell(symbol: str, scope: str, period: str, values: Dict[str, Any], metric: str, numerator: str, denominator: str, source_reference: str, gaps) -> None:
     top, bottom = values.get(numerator, {}), values.get(denominator, {})
     if top.get("status") != "available" or bottom.get("status") != "available" or bottom.get("value") == 0:
         values[metric] = {"status": "missing", "value": None}
         return
+    ratio = top["value"] / bottom["value"]
+    if not -1 <= ratio <= 1:
+        values[metric] = {"status": "missing", "value": None}
+        _metric_gap(gaps, "metric_invariant_violation", "margin_out_of_range", metric, period)
+        return
     input_fact_ids = [top["fact_id"], bottom["fact_id"]]
     values[metric] = {
-        "status": "available", "value": round(top["value"] / bottom["value"], 6),
+        "status": "available", "value": round(ratio, 6),
         "fact_id": _derived_fact_id(symbol, scope, period, metric, input_fact_ids),
         "input_fact_ids": input_fact_ids, "source_reference": source_reference,
     }
@@ -475,3 +520,26 @@ def _growth_metric(quarters: List[Dict[str, Any]], period: str, field: str, symb
     collected: List[Dict[str, Any]] = []
     _append_growth(symbol, current, previous, field, f"{field}_yoy", collected, source_reference)
     return collected[0] if collected else None
+
+
+def check_financial_freshness(result, recent):
+    covered = max((period["observed_at"] for scope in ("quarters", "annuals")
+                   for period in result[scope] if period["values"]["revenue"]["status"] == "available"
+                   and period["values"]["revenue"]["observed_at"]), default=None)
+    if not covered:
+        return
+    items = recent.get("items", [])
+    latest = max((
+        (period, filed) for index, (form, period, filed) in enumerate(zip(
+            recent.get("form", []), recent.get("reportDate", []), recent.get("filingDate", []),
+        ))
+        if form in {"10-Q", "10-K", "10-Q/A", "10-K/A"}
+        or (form == "8-K" and index < len(items) and "2.02" in items[index]
+            and _elapsed_days(period, filed) >= 14)
+    ), default=None)
+    if latest and (days := _elapsed_days(covered, latest[0])) > 0:
+        result["gaps"].append({
+            "capability": "freshness", "reason": "stale_period", "category": "stale",
+            "details": {"standardizedThrough": covered, "reportedThrough": latest[0],
+                        "filingDate": latest[1], "daysBehind": days},
+        })

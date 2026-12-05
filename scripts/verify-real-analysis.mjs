@@ -110,7 +110,7 @@ async function waitForHealth() {
 async function createAnalysis(symbol) {
   return json('/api/analyses', {
     method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ symbol }),
+    body: JSON.stringify({ symbol, horizon: '1_3_months', focusPrompt: '关注财报兑现和风险信号' }),
   }, 202)
 }
 
@@ -137,7 +137,9 @@ function reportVersionCount(analysisId, kind = 'integrated') {
 async function verifyInfrastructure() {
   const health = await waitForHealth()
   assert.equal(health.dependencies?.productDatabase?.engine, 'postgresql')
-  assert.equal(health.dependencies?.productDatabase?.schemaVersion, 26)
+  const schemaVersion = Number(sql('SELECT max(version) FROM product_schema_migrations'))
+  assert.ok(schemaVersion > 0)
+  assert.equal(health.dependencies?.productDatabase?.schemaVersion, schemaVersion)
   assert.equal(health.dependencies?.financialData?.status, 'ok')
   const [privileges] = sqlJson(`SELECT
     has_schema_privilege('vibe_invest_app', 'public', 'CREATE') AS schema_create,
@@ -146,7 +148,7 @@ async function verifyInfrastructure() {
   assert.deepEqual(privileges, {
     schema_create: false, database_create: false, database_temp: false,
   })
-  console.log(JSON.stringify({ phase: 'infrastructure', schemaVersion: 26, leastPrivilege: true }))
+  console.log(JSON.stringify({ phase: 'infrastructure', schemaVersion, leastPrivilege: true }))
 }
 
 async function verifyFirstResearch() {
@@ -165,36 +167,21 @@ async function verifyFirstResearch() {
     try {
       const research = await json(`/api/research/${created.analysisId}`)
       const sse = await ssePromise
-      assert.ok(research.report && Array.isArray(research.report.keyJudgments))
+      assert.equal(research.report?.schemaVersion, 2)
+      assert.equal(research.report?.horizon, '1_3_months')
+      assert.equal(research.report?.focusPrompt, '关注财报兑现和风险信号')
+      assert.ok(Array.isArray(research.report?.coreThesis) && research.report.coreThesis.length > 0)
       assert.ok(Array.isArray(research.facts) && research.facts.length > 0)
-      assert.ok(Array.isArray(research.trace) && research.trace.some(({ type }) => type === 'tool_call'))
-      assert.ok(research.trace.some(({ type }) => type === 'tool_result'))
-      assert.equal(research.specialistAgents.length, 3)
-      assert.ok(research.specialistAgents.every(({ reportVersion }) => reportVersion?.kind === 'specialist'))
-      const launchCalls = research.trace.filter(({ type, name }) => (
-        type === 'tool_call' && [
-          'run_news_analysis', 'run_fundamental_analysis', 'run_technical_analysis',
-        ].includes(name)
-      ))
-      assert.equal(launchCalls.length, 3)
-      assert.ok(launchCalls.every(({ input }) => (
-        input && typeof input.launch === 'boolean'
-          && typeof input.researchQuestion === 'string'
-          && typeof input.reason === 'string'
-      )))
+      assert.ok(research.report?.criticReview?.exchanges?.length > 0)
+      const trace = await json('/api/research/' + created.analysisId + '/trace')
+      const stages = trace.mainAgent.events.filter(({ type }) => type === 'research_stage').map(({ stage }) => stage)
+      assert.deepEqual(stages, ['prefetch', 'research', 'critic', 'revision'])
+      assert.equal(research.specialistAgents.length, 0)
       assert.match(sse, /event: (completed|partial)/)
-      assert.match(sse, /event: tool_call/)
-      const [parallel] = sqlJson(`SELECT count(*)::integer AS count,
-        max(e.created_at) < min(e.updated_at) AS overlapped
-        FROM agent_sessions s JOIN agent_executions e ON e.session_id=s.id
-        WHERE s.analysis_id=${literal(created.analysisId)} AND s.domain IS NOT NULL AND e.terminal=true`)
-      assert.equal(parallel.count, 3)
-      assert.equal(parallel.overlapped, true)
-      assert.ok(reportVersionCount(created.analysisId, 'specialist') >= 3)
       assert.equal(reportVersionCount(created.analysisId), 1)
       console.log(JSON.stringify({
         phase: 'first-research', attempt, analysisId: created.analysisId,
-        status: terminal.status, specialists: 3, parallel: true,
+        status: terminal.status, stages,
       }))
       return created
     } catch {
@@ -226,7 +213,7 @@ async function verifyFollowUpAndCompaction(created) {
   })
   let updated = await followUp(created.analysisId, {
     messageId: 'phase-2-e2e-report-v2',
-    message: '请更新综合报告。为了分步核对：第一轮只决定消息面和基本面估值专项是否重跑；下一轮再决定技术面专项是否重跑；全部决定完成后再提交报告。若无需重跑，沿用基准报告已封存的精确专项版本。',
+    message: '请用最新财报与价格窗口校验关键风险，然后更新买方备忘录。',
     updateReport: true, baseReportVersion: 1,
   })
   let terminal = await waitForTerminal(created.analysisId)
@@ -256,7 +243,7 @@ async function verifyFollowUpAndCompaction(created) {
     })
     updated = await followUp(created.analysisId, {
       messageId: 'phase-2-e2e-compaction-retry',
-      message: '请再次更新综合报告。第一轮只决定消息面和基本面估值专项是否重跑；下一轮再决定技术面专项是否重跑；全部决定完成后再提交报告。若无需重跑，沿用基准报告已封存的精确专项版本。',
+      message: '请重新核对最新财务与量价数据，并修订买方备忘录的失效条件。',
       updateReport: true, baseReportVersion: reportVersionCount(created.analysisId),
     })
     terminal = await waitForTerminal(created.analysisId)

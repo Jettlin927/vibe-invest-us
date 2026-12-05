@@ -99,7 +99,7 @@ test('只有 Pi Adapter 可直接导入 pi-agent-core', async () => {
     const source = await readFile(file, 'utf8')
     for (const { specifier } of piAgentCoreReferences(source)) {
       assert.equal(specifier, piAgentCorePackage, 'pi-agent-core 只允许精确包根')
-      assert.equal(relative(root, file), 'services/analysis-api/src/adapters/pi-agent-adapter.ts')
+      assert.equal(relative(root, file).replaceAll('\\', '/'), 'services/analysis-api/src/adapters/pi-agent-adapter.ts')
     }
   }
 })

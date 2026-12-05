@@ -4,9 +4,10 @@ import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta
 from hashlib import sha256
-from typing import Any, Iterable, List, Optional
+from typing import Any, Iterable, List, Optional, Union
 from urllib.parse import urlsplit
 
+from app.adapters.sources import SourceCoolingDown
 from app.domain.indicators import calculate_indicators
 from app.domain.models import (
     CapabilityResult,
@@ -22,6 +23,7 @@ from app.domain.models import (
     FilingDocumentResult,
     ValuationEvidenceResult,
     TechnicalEvidenceResult,
+    TechnicalEvidenceGap,
     TechnicalWindowStructure,
     TechnicalVolatility,
     TechnicalDrawdown,
@@ -29,7 +31,7 @@ from app.domain.models import (
     TechnicalKeyLevels,
     PriceWindowResult,
 )
-from app.domain.valuation import ValuationResult, valuation_evidence
+from app.domain.valuation import COMPARABLES, ValuationResult, valuation_evidence
 
 
 _FINANCIAL_CONTEXT_EXECUTOR = ThreadPoolExecutor(
@@ -80,16 +82,17 @@ def build_financial_context(
     else:
         valuation, valuation_sources, valuation_gap = valuation_future.result()
     fallback_valuation = None
-    if valuation_source is not None and (valuation is None or not getattr(valuation, "current_multiples", {})):
+    if valuation is None or not getattr(valuation, "current_multiples", {}):
         fallback_valuation = _fallback_valuation_evidence(
-            normalized_symbol, now, quote, fundamentals, valuation_sources,
+            normalized_symbol, now, quote, fundamentals, valuation_sources, history.value or [],
         )
         if fallback_valuation.currentMultiples:
             valuation = ValuationResult(
-                symbol=normalized_symbol, industry="unsupported", comparable_symbols=[], comparables=[],
+                symbol=normalized_symbol, industry=fallback_valuation.industry or "unsupported",
+                comparable_symbols=fallback_valuation.authorizedComparables, comparables=[],
                 methods={name: method.model_dump(exclude_none=True)
-                         for name, method in fallback_valuation.methods.items()}, historical_ranges={},
-                current_multiples=fallback_valuation.currentMultiples, inputs={}, input_observed_at={},
+                         for name, method in fallback_valuation.methods.items()}, historical_ranges=fallback_valuation.historicalRanges,
+                current_multiples=fallback_valuation.currentMultiples, inputs=fallback_valuation.inputs, input_observed_at={},
                 source="deterministic-calculation", as_of=quote.value.observed_at.isoformat(),
             )
             valuation_sources = fallback_valuation.sources
@@ -99,7 +102,11 @@ def build_financial_context(
     gaps = []
     for capability, result in (("quote", quote), ("history", history), ("news", news), ("fundamentals", fundamentals)):
         if result.value is None and not result.items:
-            gaps.append(DataGap(capability=capability, reason="all_sources_unavailable"))
+            gaps.append(DataGap(capability=capability, reason="all_sources_unavailable", category="source_unavailable"
+                                if any(source.status in {"failed", "unavailable"} for source in result.sources)
+                                else "capability_missing"))
+    if isinstance(fundamentals.value, dict):
+        gaps.extend(DataGap(**gap) for gap in fundamentals.value.get("gaps", []))
     if valuation_gap:
         gaps.append(valuation_gap)
     if fallback_valuation is not None:
@@ -152,7 +159,14 @@ def financial_overview_facts(symbol: str, now: datetime, fundamentals_source: Op
             for flag in value.get("quality_flags", [])
         ],
     }
-    return overview, facts, result.sources
+    gaps = [DataGap(**gap) for gap in value.get("gaps", [])]
+    if not isinstance(result.value, dict):
+        gaps.append(DataGap(
+            capability="fundamentals",
+            reason="source_unavailable" if any(source.status in {"failed", "unavailable"} for source in result.sources)
+            else "capability_missing",
+        ))
+    return overview, facts, result.sources, gaps
 
 
 def financial_metric_series(symbol: str, metric: str, cursor: Optional[str],
@@ -199,17 +213,26 @@ def financial_metric_series_result(symbol: str, metric: str, cursor: Optional[st
 
 def valuation_evidence_result(symbol: str, now: datetime, quote_sources: Iterable[Any],
                               valuation_source: Optional[Any],
-                              fundamentals_source: Optional[Any] = None) -> ValuationEvidenceResult:
+                              fundamentals_source: Optional[Any] = None,
+                              history_sources: Iterable[Any] = ()) -> ValuationEvidenceResult:
     normalized_symbol = symbol.strip().upper()
-    quote = _first_available(quote_sources, normalized_symbol)
+    quote_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(_first_available, quote_sources, normalized_symbol)
+    fundamentals_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
+        _first_available, [fundamentals_source] if fundamentals_source is not None else [], normalized_symbol,
+    )
+    history_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
+        _first_available_history_range, history_sources, normalized_symbol,
+        (now - timedelta(days=550)).date().isoformat(), now.date().isoformat(), 252,
+    )
+    quote = quote_future.result()
     quote_value = quote.value if isinstance(quote.value, Quote) else None
     result, sources, _ = _fetch_valuation(valuation_source, normalized_symbol, quote_value) \
         if valuation_source is not None else (None, [], None)
     if result is None or not result.current_multiples:
-        fundamentals = _first_available(
-            [fundamentals_source] if fundamentals_source is not None else [], normalized_symbol,
+        history = history_future.result()
+        fallback = _fallback_valuation_evidence(
+            normalized_symbol, now, quote, fundamentals_future.result(), [*sources, *history.sources], history.value or [],
         )
-        fallback = _fallback_valuation_evidence(normalized_symbol, now, quote, fundamentals, sources)
         if result is None or fallback.currentMultiples:
             return fallback
     snapshot_value = {
@@ -237,12 +260,12 @@ def valuation_evidence_result(symbol: str, now: datetime, quote_sources: Iterabl
     evidence = valuation_evidence(result, now, [snapshot.id])
     method_facts = evidence.pop("facts")
     return ValuationEvidenceResult(
-        **evidence, facts=[snapshot, *method_facts],
+        **evidence, industry=result.industry, inputs=result.inputs, facts=[snapshot, *method_facts],
         sources=[SourceStatus(source=result.source, status="ok", item_count=len(method_facts))],
     )
 
 
-def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources):
+def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, history=()):
     """仅以已验证的行情市值和 SEC TTM 计算当前倍数，不生成目标价。"""
     market = quote.value if isinstance(quote.value, Quote) else None
     financials = fundamentals.value if isinstance(fundamentals.value, dict) else {}
@@ -254,6 +277,12 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources):
     by_id = {fact.id: fact for fact in facts}
     selected = {}
     multiples = {}
+    industry, peers = COMPARABLES.get(symbol, ("unsupported", []))
+    inputs = {}
+    gaps = [DataGap(capability="valuation", reason="source_unavailable", category="source_unavailable")
+            for source in sources if source.source == "yahoo-timeseries" and source.status in {"failed", "unavailable"}]
+    historical = _historical_pe(financials.get("quarters", []), history)
+    sensitivity = {}
     methods = {
         "relative": {"status": "unavailable", "reason": "missing_comparables_and_historical_anchor"},
         "evToRevenue": {"status": "unavailable", "reason": "missing_enterprise_value"},
@@ -272,20 +301,40 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources):
             source=quote.adopted_source, sourceReference=market.source_reference,
             evidenceLevel="verified_valuation_input",
         )
-        for method, metric, numerator, formula in [
-            ("ps", "revenue", market.market_cap, "market_cap_usd / ttm_revenue_usd"),
-            ("pe", "eps_diluted", market.price, "price_usd / ttm_diluted_eps_usd"),
-        ]:
-            cell = cells.get(metric, {})
-            denominator = cell.get("value")
-            if cell.get("status") != "available" or denominator is None or numerator is None:
+        latest = next(iter(financials.get("quarters", [])), {}).get("values", {})
+        cash, debt, shares = (latest.get(name, {}) for name in ("cash", "debt", "diluted_shares"))
+        market_cap = market.market_cap
+        market_cap_ids = []
+        if market_cap is None and shares.get("status") == "available":
+            market_cap = market.price * shares["value"]
+            market_cap_ids = [shares["fact_id"]]
+        enterprise = None
+        enterprise_ids = []
+        if market_cap is not None and cash.get("status") == debt.get("status") == "available":
+            enterprise = market_cap + debt["value"] - cash["value"]
+            enterprise_ids = [debt["fact_id"], cash["fact_id"], *market_cap_ids]
+            inputs["enterpriseValue"] = enterprise
+        income, amortization = (cells.get(name, {}) for name in ("operating_income", "depreciation_amortization"))
+        ebitda = None
+        if income.get("status") == amortization.get("status") == "available":
+            ebitda = income["value"] + amortization["value"]
+        candidates = [
+            ("ps", market_cap, cells.get("revenue", {}).get("value"), [cells.get("revenue", {}).get("fact_id"), *market_cap_ids], "market_cap_usd / ttm_revenue_usd"),
+            ("pe", market.price, cells.get("eps_diluted", {}).get("value"), [cells.get("eps_diluted", {}).get("fact_id")], "price_usd / ttm_diluted_eps_usd"),
+            ("evToRevenue", enterprise, cells.get("revenue", {}).get("value"), [cells.get("revenue", {}).get("fact_id"), *enterprise_ids], "enterprise_value_usd / ttm_revenue_usd"),
+            ("evToEbitda", enterprise, ebitda, [income.get("fact_id"), amortization.get("fact_id"), *enterprise_ids], "enterprise_value_usd / ttm_ebitda_usd"),
+        ]
+        for method, numerator, denominator, input_ids, formula in candidates:
+            if denominator is None or numerator is None:
                 methods[method] = {"status": "unavailable", "reason": "missing_current_multiple_inputs"}
                 continue
             if denominator <= 0 or numerator <= 0:
                 methods[method] = {"status": "unavailable", "reason": "non_positive_earnings" if method == "pe" else "non_positive_inputs"}
+                gaps.append(DataGap(capability="valuation", reason="method_not_applicable",
+                                    category="method_not_applicable", details={"method": method}))
                 continue
             # 拒绝无法闭合的财务引用；递归保留 TTM -> 季度 -> 原始披露的完整依赖。
-            pending, dependencies = [cell.get("fact_id")], {}
+            pending, dependencies = list(input_ids), {}
             while pending:
                 fact_id = pending.pop()
                 if fact_id in dependencies:
@@ -297,9 +346,11 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources):
                 pending.extend(fact.value.get("inputFactIds", []))
             else:
                 multiple = round(numerator / denominator, 4)
+                sensitivity[method] = [round(multiple * 0.8, 4), round(multiple * 1.2, 4)]
                 value = {
                     "method": method, "multiple": multiple, "formula": formula, "unit": "multiple",
-                    "inputFactIds": [market_fact.id, cell["fact_id"]],
+                    "sensitivityRange": sensitivity[method],
+                    "inputFactIds": [market_fact.id, *input_ids],
                     "financialPeriod": ttm.get("through_period"),
                 }
                 digest = sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()[:16]
@@ -313,15 +364,40 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources):
                 selected[market_fact.id] = market_fact
                 selected[fact.id] = fact
                 multiples[method] = multiple
+                methods[method] = {"status": "unavailable", "reason": "no_verified_target_price_anchor"}
                 continue
             methods[method] = {"status": "unavailable", "reason": "missing_financial_input_evidence"}
     return ValuationEvidenceResult(
-        symbol=symbol, authorizedComparables=[], comparables=[], currentMultiples=multiples,
-        historicalRanges={}, methods=methods, facts=list(selected.values()),
+        symbol=symbol, industry=industry, inputs=inputs, authorizedComparables=peers, comparables=[],
+        currentMultiples=multiples, historicalRanges={"pe": historical} if historical else {},
+        sensitivityRanges=sensitivity, methods=methods, facts=list(selected.values()),
         sources=[*sources, *quote.sources, *fundamentals.sources],
-        gaps=[DataGap(capability="valuation_methods" if multiples else "valuation",
-                      reason="current_multiples_only" if multiples else "missing_fallback_inputs")],
+        gaps=[*gaps, DataGap(capability="valuation_methods" if multiples else "valuation",
+                     reason="current_multiples_only" if multiples else "missing_fallback_inputs",
+                     category="capability_missing")],
     )
+
+
+def _historical_pe(quarters, history):
+    bars = [bar if isinstance(bar, DailyBar) else DailyBar(**bar) for bar in history]
+    multiples = []
+    for index in range(len(quarters) - 3):
+        window = quarters[index:index + 4]
+        cells = [period["values"].get("eps_diluted", {}) for period in window]
+        if any(cell.get("status") != "available" or not cell.get("filed_at") for cell in cells):
+            continue
+        ends = [period["observed_at"] for period in window]
+        if any(not 70 <= (datetime.fromisoformat(new) - datetime.fromisoformat(old)).days <= 115
+               for new, old in zip(ends, ends[1:])):
+            continue
+        last_filed = max(cell["filed_at"] for cell in cells)
+        eps = sum(cell["value"] for cell in cells)
+        close = next((bar.close for bar in bars if 0 <= (
+            datetime.fromisoformat(bar.date) - datetime.fromisoformat(last_filed)
+        ).days <= 7), None)
+        if close and eps > 0:
+            multiples.append(round(close / eps, 4))
+    return [min(multiples), max(multiples)] if multiples else []
 
 
 def filing_document_page(symbol: str, filing_id: str, cursor: Optional[str],
@@ -378,7 +454,7 @@ def search_news_facts(keyword: str, now: datetime, news_sources: Iterable[Any],
     statuses, collected, source_items = [], [], []
     for name, items, error in _FINANCIAL_CONTEXT_EXECUTOR.map(fetch, news_sources):
         statuses.append(SourceStatus(
-            source=name, status="failed" if error else "ok" if items else "empty",
+            source=name, status=("unavailable" if error == "source_cooldown" else "failed") if error else "ok" if items else "empty",
             error=error, item_count=len(items),
         ))
         collected.extend(items)
@@ -491,7 +567,7 @@ def official_company_event_facts(symbol: str, now: datetime, source: Any):
         )]
     except Exception as error:
         return [], [SourceStatus(
-            source=source.name, status="failed", error=_safe_error(error), item_count=0,
+            source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0,
         )]
 
 
@@ -541,7 +617,7 @@ def technical_indicator_facts(symbol: str, start_date: str, end_date: str, now: 
 
 
 def technical_evidence_result(symbol: str, start_date: str, end_date: str, now: datetime,
-                              history_sources: Iterable[Any]) -> TechnicalEvidenceResult:
+                              history_sources: Iterable[Any]) -> Union[TechnicalEvidenceResult, TechnicalEvidenceGap]:
     normalized_symbol = symbol.strip().upper()
     history = _first_available_history_range(history_sources, normalized_symbol, start_date, end_date, 252)
     bars = sorted([
@@ -549,7 +625,13 @@ def technical_evidence_result(symbol: str, start_date: str, end_date: str, now: 
         for bar in (history.value or [])
     ], key=lambda bar: bar.date)
     if len(bars) < 20:
-        raise ValueError("technical_history_insufficient")
+        failed = not bars and any(source.status in {"failed", "unavailable"} for source in history.sources)
+        return TechnicalEvidenceGap(
+            symbol=normalized_symbol, facts=[], sources=history.sources, totalBarCount=len(bars),
+            actualStart=bars[0].date if bars else None, actualEnd=bars[-1].date if bars else None,
+            gaps=[DataGap(capability="technical_evidence", reason="technical_history_insufficient",
+                          category="source_unavailable" if failed else "capability_missing")],
+        )
     indicators = calculate_indicators(bars)
     structures = {}
     directions = []
@@ -699,7 +781,7 @@ def _first_available_history_range(sources: Iterable[Any], symbol: str, start_da
                 adopted, value = source.name, candidate
                 adopted_score = score
         except Exception as error:
-            statuses.append(SourceStatus(source=source.name, status="failed", error=_safe_error(error), item_count=0))
+            statuses.append(SourceStatus(source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0))
     return CapabilityResult(
         value=value, adopted_source=adopted, degraded=bool(adopted and statuses[0].status != "ok"),
         sources=statuses, observations=observations,
@@ -831,7 +913,7 @@ def _fetch_valuation(source, symbol: str, quote: Optional[Quote]):
         return value, [SourceStatus(source=source.name, status="ok", item_count=1)], None
     except Exception as error:
         return None, [SourceStatus(
-            source=source.name, status="failed", error=_safe_error(error), item_count=0,
+            source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0,
         )], DataGap(capability="valuation", reason="source_unavailable")
 
 
@@ -874,7 +956,7 @@ def _capability_result(results) -> CapabilityResult:
     value = None
     for source, candidate, error in results:
         if error is not None:
-            statuses.append(SourceStatus(source=source.name, status="failed", error=_safe_error(error), item_count=0))
+            statuses.append(SourceStatus(source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0))
             continue
         if candidate is None or candidate == [] or candidate == {}:
             statuses.append(SourceStatus(source=source.name, status="empty", item_count=0))
@@ -902,7 +984,7 @@ def _collect_news(sources: Iterable[Any], symbol: str, now: datetime) -> Capabil
             ))
             collected.extend(items or [])
         except Exception as error:
-            statuses.append(SourceStatus(source=source.name, status="failed", error=_safe_error(error), item_count=0))
+            statuses.append(SourceStatus(source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0))
 
     accepted, seen = [], set()
     for candidate in collected:

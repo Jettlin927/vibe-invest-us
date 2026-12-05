@@ -84,6 +84,7 @@ export type ApplicationDependencies = {
   trackingBackgroundError?: (error: unknown) => void
   marketPriceTimeoutMs?: number
   model?: {
+    supportsMemo?: boolean
     analyze(input: any): AsyncIterable<ModelEvent>
     analyzeConversation?: (input: any) => AsyncIterable<ModelEvent>
     analyzeNews?: (input: any) => AsyncIterable<ModelEvent>

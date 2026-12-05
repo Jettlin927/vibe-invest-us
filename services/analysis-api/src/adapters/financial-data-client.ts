@@ -43,13 +43,14 @@ export function createFinancialDataClient(baseUrl: string) {
         signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(30_000)]) : AbortSignal.timeout(30_000),
       })
       if (!response.ok) throw new Error(`financial_data_news_document_http_${response.status}`)
-      const value = await response.json() as { facts?: unknown; sources?: unknown[]; excerpt?: unknown }
+      const value = await response.json() as { facts?: unknown; sources?: unknown[]; excerpt?: unknown; gaps?: unknown }
       if (!Array.isArray(value.facts) || !value.facts.every(isFinancialFact)) {
         throw new Error('financial_data_news_document_contract_invalid')
       }
       return {
         facts: value.facts, sources: Array.isArray(value.sources) ? value.sources : [],
         ...(typeof value.excerpt === 'string' ? { excerpt: value.excerpt } : {}),
+        ...(Array.isArray(value.gaps) ? { gaps: value.gaps } : {}),
       }
     },
     async companyEvents(symbol: string, signal?: AbortSignal): Promise<FactQueryResult> {
@@ -65,7 +66,10 @@ export function createFinancialDataClient(baseUrl: string) {
       if (!result.overview || typeof result.overview !== 'object') {
         throw new Error('financial_data_overview_contract_invalid')
       }
-      return { overview: result.overview as Record<string, unknown>, facts: result.facts, sources: result.sources }
+      return {
+        overview: result.overview as Record<string, unknown>, facts: result.facts, sources: result.sources,
+        ...(Array.isArray(result.gaps) ? { gaps: result.gaps } : {}),
+      }
     },
     async valuationEvidence(symbol: string, signal?: AbortSignal) {
       const result = await rawFactQuery(
@@ -80,7 +84,11 @@ export function createFinancialDataClient(baseUrl: string) {
         throw new Error('financial_data_valuation_contract_invalid')
       }
       return {
-        symbol: result.symbol, authorizedComparables: result.authorizedComparables as string[],
+        symbol: result.symbol,
+        ...(typeof result.industry === 'string' ? { industry: result.industry } : {}),
+        ...(result.inputs && typeof result.inputs === 'object' ? { inputs: result.inputs } : {}),
+        ...(result.sensitivityRanges && typeof result.sensitivityRanges === 'object' ? { sensitivityRanges: result.sensitivityRanges } : {}),
+        authorizedComparables: result.authorizedComparables as string[],
         comparables: result.comparables as unknown[],
         ...(Array.isArray(result.excludedComparables)
           ? { excludedComparables: result.excludedComparables as unknown[] } : {}),
@@ -114,6 +122,9 @@ export function createFinancialDataClient(baseUrl: string) {
       const result = await rawFactQuery(
         `/v1/technical-evidence?symbol=${encodeURIComponent(symbol)}`, signal,
       )
+      if (result.status === 'unavailable' && typeof result.symbol === 'string'
+        && Number.isInteger(result.totalBarCount) && result.facts.length === 0
+        && Array.isArray(result.gaps) && result.gaps.length > 0) return result
       if (typeof result.symbol !== 'string' || typeof result.actualStart !== 'string'
         || typeof result.actualEnd !== 'string' || !Number.isInteger(result.totalBarCount)
         || !result.structures || typeof result.structures !== 'object'
@@ -187,6 +198,7 @@ export function createFinancialDataClient(baseUrl: string) {
     return {
       facts: value.facts, sources: value.sources,
       ...('eligibility' in value ? { eligibility: value.eligibility } : {}),
+      ...(Array.isArray(value.gaps) ? { gaps: value.gaps } : {}),
     }
   }
 

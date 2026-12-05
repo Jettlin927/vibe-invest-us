@@ -103,19 +103,6 @@ export function validateReportCandidate(
   if ('keyJudgments' in candidate && !Array.isArray(candidate.keyJudgments)) {
     envelopeErrors.push(typeError('/keyJudgments', '关键判断必须是数组'))
   }
-  const flatMain = context.role === 'main' && context.agentMode === 'flat'
-  if (context.role === 'main' && !flatMain && !('specialistStatuses' in candidate)) {
-    envelopeErrors.push({
-      path: '/specialistStatuses', rule: 'required',
-      message: '缺少专项状态列表', allowedEvidenceTypes: [],
-    })
-  }
-  if (context.role === 'main' && !flatMain && !('specialistReferences' in candidate)) {
-    envelopeErrors.push({
-      path: '/specialistReferences', rule: 'required',
-      message: '缺少专项报告引用列表', allowedEvidenceTypes: [],
-    })
-  }
   if ('specialistReferences' in candidate && !Array.isArray(candidate.specialistReferences)) {
     envelopeErrors.push(typeError('/specialistReferences', '专项报告引用必须是数组'))
   } else if (Array.isArray(candidate.specialistReferences)) {
@@ -374,21 +361,6 @@ export function validateReportCandidate(
       message: '专项报告不能作跨领域综合裁决', allowedEvidenceTypes: [],
     })
   }
-  judgments.forEach((value, index) => {
-    const judgment = asRecord(value)
-    const statement = typeof judgment.statement === 'string' ? judgment.statement : ''
-    if (judgment.direction === 'bullish' && /看跌|下行风险|偏空/.test(statement)) {
-      policyErrors.push({
-        path: `/keyJudgments/${index}/direction`, rule: 'semantic_direction_conflict',
-        message: '结构化方向 bullish 与判断文本的看跌语义冲突', allowedEvidenceTypes: [],
-      })
-    } else if (judgment.direction === 'bearish' && /看涨|上行空间|偏多/.test(statement)) {
-      policyErrors.push({
-        path: `/keyJudgments/${index}/direction`, rule: 'semantic_direction_conflict',
-        message: '结构化方向 bearish 与判断文本的看涨语义冲突', allowedEvidenceTypes: [],
-      })
-    }
-  })
   if (context.role === 'main') {
     const missingDomains = (context.specialistStatuses ?? []).filter(({ status }) => (
       ['not_started', 'failed', 'cancelled', 'budget_exhausted'].includes(status)
@@ -581,4 +553,98 @@ function validateOptionalStringArray(
       `${prefix}/${field}/${index}`, '报告数组元素必须是字符串',
     ))
   })
+}
+
+const evidenceArrayPaths = [
+  'supportingEvidence', 'contraryEvidence',
+] as const
+
+/**
+ * 软修复：只做机械清理，不改写模型写的任何判断。
+ * 剔除不属于当前研究的证据引用与不合规的目标价，并把被剔除的内容透明写进 limitations。
+ */
+export function softRepairReport(
+  value: unknown, context: ReportValidationContext,
+): { report: Record<string, unknown>; droppedEvidence: string[]; droppedTargetPrice: boolean } {
+  const report = cloneRecord(value)
+  const knownIds = new Set(context.knownFacts.map(({ id }) => id))
+  const droppedEvidence: string[] = []
+  const dropUnknown = (entries: unknown) => {
+    if (!Array.isArray(entries)) return entries
+    return entries.filter((entry) => {
+      if (typeof entry !== 'string') return true
+      if (knownIds.has(entry)) return true
+      droppedEvidence.push(entry)
+      return false
+    })
+  }
+  for (const field of evidenceArrayPaths) {
+    if (field in report) report[field] = dropUnknown(report[field])
+  }
+  if (Array.isArray(report.keyJudgments)) {
+    report.keyJudgments = report.keyJudgments.map((entry) => {
+      const judgment = cloneRecord(entry)
+      for (const field of evidenceArrayPaths) {
+        if (field in judgment) judgment[field] = dropUnknown(judgment[field])
+      }
+      return judgment
+    })
+  }
+  let droppedTargetPrice = false
+  if (report.targetPrice !== undefined && report.targetPrice !== null) {
+    const target = asRecord(report.targetPrice)
+    const range = asRecord(target.range)
+    const evidence = Array.isArray(target.evidence) ? target.evidence : []
+    if (!range || typeof range.low !== 'number' || typeof range.high !== 'number'
+      || evidence.length === 0
+      || evidence.some((entry) => typeof entry !== 'string' || !knownIds.has(entry))) {
+      delete report.targetPrice
+      droppedTargetPrice = true
+    }
+  }
+  const limitations = Array.isArray(report.limitations)
+    ? report.limitations.filter((entry): entry is string => typeof entry === 'string') : []
+  if (droppedEvidence.length) limitations.push(
+    `已自动剔除无法核验的证据引用：${[...new Set(droppedEvidence)].join('、')}`,
+  )
+  if (droppedTargetPrice) limitations.push('目标价缺少合格估值证据，已自动移除目标价字段。')
+  report.limitations = limitations
+  if (droppedEvidence.length || droppedTargetPrice) report.status = 'partial'
+  return { report, droppedEvidence, droppedTargetPrice }
+}
+
+/**
+ * 最后一次兜底：补齐信封字段并回填已有内容，保证报告以 partial 落库而不是整单报废。
+ * 只补空数组与枚举默认值，不编造任何判断或证据。
+ */
+export function salvageReport(
+  value: unknown, context: ReportValidationContext,
+): Record<string, unknown> {
+  const report = cloneRecord(value)
+  const repaired = softRepairReport(report, context).report
+  if (!['integrated', 'specialist'].includes(String(repaired.kind))) {
+    repaired.kind = context.role === 'main' ? 'integrated' : 'specialist'
+  }
+  if (context.role !== 'main') repaired.domain = context.role
+  if (!['available', 'partial', 'unavailable'].includes(String(repaired.availability))) {
+    repaired.availability = 'partial'
+  }
+  repaired.status = 'partial'
+  if (!Array.isArray(repaired.gaps)) repaired.gaps = []
+  const limitations = (Array.isArray(repaired.limitations) ? repaired.limitations : [])
+    .filter((entry): entry is string => typeof entry === 'string')
+  limitations.push('报告在自动校验中降级为 partial，请结合限制条目阅读。')
+  repaired.limitations = limitations
+  for (const field of [
+    'drivers', 'supportingEvidence', 'contraryEvidence', 'scenarios',
+    'invalidationConditions', 'keyJudgments',
+  ]) {
+    if (!Array.isArray(repaired[field])) repaired[field] = []
+  }
+  return repaired
+}
+
+function cloneRecord(value: unknown): Record<string, unknown> {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {}
+  return JSON.parse(JSON.stringify(value)) as Record<string, unknown>
 }

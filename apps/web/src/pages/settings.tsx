@@ -16,8 +16,6 @@ const fieldGroups: FieldGroup[] = [
     title: 'Agent 执行',
     note: '规定一次研究里模型可以调用工具多少轮、能跑多久。',
     fields: [
-      { key: 'mainAgentToolRounds', label: '主 Agent 轮次' },
-      { key: 'specialistAgentToolRounds', label: '专项 Agent 轮次' },
       { key: 'researchActiveMinutes', label: '研究时长（分钟）' },
       { key: 'executionWallClockMinutes', label: 'Execution 墙钟（分钟）' },
     ],
@@ -44,8 +42,6 @@ const fieldGroups: FieldGroup[] = [
     title: '实验开关',
     note: '扁平 Agent 模式跳过分层调度，仅在排查问题时开启。',
     fields: [
-      { key: 'agentModeFlat', label: '扁平 Agent 模式（0=分层，1=扁平，实验）' },
-      { key: 'flatAgentToolRounds', label: '扁平模式轮次上限' },
     ],
   },
 ]
@@ -133,7 +129,6 @@ export function SettingsPage({ health, modelConfigured, settings, onReload }: Se
     <PageHead
       eyebrow="INSTANCE SETTINGS"
       title="系统设置"
-      description="普通 Runtime 设置保存在 PostgreSQL；密钥值永远不会返回浏览器。"
       actions={<button type="button" className="v-btn v-btn-quiet" disabled={submitting} onClick={() => void onReload()}>重新读取</button>}
     />
 
@@ -241,8 +236,5 @@ export function SettingsPage({ health, modelConfigured, settings, onReload }: Se
 }
 
 function formatFrozenSettings(settings: RuntimeSettings) {
-  const mode = settings.agentModeFlat === 1
-    ? `扁平 ${settings.flatAgentToolRounds} 轮`
-    : `主 Agent ${settings.mainAgentToolRounds} 轮 · 专项 ${settings.specialistAgentToolRounds} 轮`
-  return `${mode} · 研究 ${settings.researchActiveMinutes} 分钟 · 墙钟 ${settings.executionWallClockMinutes} 分钟 · 研究/模型/工具并发 ${settings.analysisConcurrency}/${settings.modelConcurrency}/${settings.toolConcurrency} · 模型超时 ${settings.modelRequestTimeoutMinutes} 分钟 · Freshness ${settings.reportFreshnessDays} 天 · Compaction 保留 ${settings.compactionReserveTokens.toLocaleString('zh-CN')} Token`
+  return `研究 ${settings.researchActiveMinutes} 分钟 · 墙钟 ${settings.executionWallClockMinutes} 分钟 · 研究/模型/工具并发 ${settings.analysisConcurrency}/${settings.modelConcurrency}/${settings.toolConcurrency} · 模型超时 ${settings.modelRequestTimeoutMinutes} 分钟 · Freshness ${settings.reportFreshnessDays} 天 · Compaction 保留 ${settings.compactionReserveTokens.toLocaleString('zh-CN')} Token`
 }

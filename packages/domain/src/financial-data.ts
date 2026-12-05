@@ -23,6 +23,7 @@ export type FactQueryResult = {
   sources?: unknown[]
   excerpt?: string
   eligibility?: unknown
+  gaps?: unknown[]
 }
 
 export function newsDocumentUrl(fact: FinancialFact): string | undefined {

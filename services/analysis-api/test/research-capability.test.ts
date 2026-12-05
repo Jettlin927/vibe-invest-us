@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -275,4 +276,21 @@ test('自由研究深工具把缺失 adapter 和子能力缺口统一投影为 p
     assert.equal(result.isError, false)
     assert.deepEqual(result.result.gaps, [{ capability: name, reason: 'tool_not_available' }])
   }
+})
+
+test('NET 的公开报价允许同时查询 SPY 与 QQQ，保留其他标的作用域', async () => {
+  const execute = createResearchToolExecutor({
+    fetchMarketQuotes: async (symbols) => ({
+      snapshots: symbols.map((symbol) => ({ symbol, price: 100, source: 'fixture', observedAt: null, degraded: false, sources: [] })),
+      fetchedAt: 0, cached: false,
+    }),
+  }, { symbols: ['NET'] })({ threadId: 'net-benchmark-regression', knownFacts: new Map() })
+  const fixture = new URL('../../market-data/tests/fixtures/ant-net-2026-12-03.json', import.meta.url)
+  const { NET: sample } = JSON.parse(readFileSync(fixture, 'utf8'))
+  assert.equal(sample.oldError, 'tool_symbol_not_allowed')
+  const quote = (symbols: string[]) => execute(sample.tool, { symbols }, new AbortController().signal, async () => {})
+  const result = await quote(sample.input.symbols)
+  assert.equal(result.isError, false)
+  assert.equal((result.result.quotes as unknown[]).length, 3)
+  assert.equal((await quote(['NET', 'NVDA'])).result.error, 'tool_symbol_not_allowed')
 })

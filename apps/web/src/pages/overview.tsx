@@ -59,7 +59,6 @@ export function Overview({ records, selected, positions, health, modelConfigured
     <PageHead
       eyebrow={`今日研判 · ${today}`}
       title="今天，先看重要的。"
-      description="行情、新闻、估值和个人持仓汇入同一份可追溯的研究简报。"
     />
 
     <Reveal className="v-brief">

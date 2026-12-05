@@ -75,7 +75,8 @@ export type ResearchRecord = ResearchSummary & {
   }>
   selectedReportVersion?: { id: string; version: number; createdAt: string }
   reportVersions?: Array<{ id?: string; version: number; createdAt: string; report: { title?: string } }>
-  snapshot?: { gaps?: Array<{ capability?: string; reason?: string }> }
+  snapshot?: { gaps?: Array<{ capability?: string; reason?: string; details?: Record<string, unknown> }> }
+  gaps?: Array<{ capability?: string; reason?: string; path?: string; details?: Record<string, unknown> }>
   mainAgent?: {
     id: string; status: string
     waitReason: { kind: string; target: string; startedAt: string } | null
@@ -136,7 +137,7 @@ export type OverviewProps = {
 
 export type AnalysisPageProps = {
   symbol: string; setSymbol: (value: string) => void; status: string; stages: string[]; active: boolean
-  onStart: (event: FormEvent) => Promise<void>; onCancel: () => Promise<void>
+  onStart: (horizon: import('@vibe-invest/contracts').AnalysisHorizon, focusPrompt: string) => Promise<void>; onCancel: () => Promise<void>
   health: SystemHealth | null; modelConfigured: boolean
   records: ResearchSummary[]; onOpen: (id: string) => Promise<void>
 }

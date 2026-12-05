@@ -325,11 +325,15 @@ export function App() {
     if (!response.ok) { setError('盈利保护提醒确认失败。'); return }
     await loadProfitProtection()
   }
-  async function startAnalysis(event: React.FormEvent) {
-    event.preventDefault()
-    await startAnalysisForSymbol(analysisSymbol)
+  async function startAnalysis(horizon: import('@vibe-invest/contracts').AnalysisHorizon, focusPrompt: string) {
+    await startAnalysisForSymbol(analysisSymbol, {
+      ...(horizon !== '1_4_weeks' ? { horizon } : {}),
+      ...(focusPrompt.trim() ? { focusPrompt } : {}),
+    })
   }
-  async function startAnalysisForSymbol(symbolInput: string) {
+  async function startAnalysisForSymbol(
+    symbolInput: string, scope: Omit<import('@vibe-invest/contracts').CreateAnalysisRequest, 'symbol'> = {},
+  ) {
     if (analysisSubmitting || activeAnalysisId) return
     setError('')
     const symbol = symbolInput.trim().toUpperCase()
@@ -340,7 +344,7 @@ export function App() {
     setAnalysisSubmitting(true)
     let response: Response
     try {
-      response = await productApi.analyses.create({ symbol })
+      response = await productApi.analyses.create({ symbol, ...scope })
     } catch {
       setAnalysisSubmitting(false); setAnalysisStatus(''); setError('分析任务创建失败')
       return
@@ -363,7 +367,7 @@ export function App() {
   }
   function streamAnalysis(sessionId: string, analysisId: string) {
     const source = productApi.analyses.events(sessionId)
-    const eventNames = ['runtime_context', 'runtime_resume', 'runtime_follow_up', 'chat_completed', 'planning', 'running_model', 'running_tools', 'waiting_for_specialists', 'finalizing', 'financial_context', 'model_event', 'text_delta', 'model_completed', 'completed', 'partial', 'failed', 'stopping', 'stopped', 'interrupted', 'budget_exhausted']
+    const eventNames = ['research_stage', 'runtime_context', 'runtime_resume', 'runtime_follow_up', 'chat_completed', 'planning', 'running_model', 'running_tools', 'waiting_for_specialists', 'finalizing', 'financial_context', 'model_event', 'text_delta', 'model_completed', 'completed', 'partial', 'failed', 'stopping', 'stopped', 'interrupted', 'budget_exhausted']
     for (const name of eventNames) source.addEventListener(name, (event) => {
       const entry = JSON.parse((event as MessageEvent).data) as Record<string, unknown>
       if (['runtime_follow_up', 'chat_completed', 'text_delta'].includes(name)) {
@@ -382,7 +386,8 @@ export function App() {
           }
         })
       }
-      if (!['runtime_follow_up', 'chat_completed', 'text_delta'].includes(name)) addStage(name)
+      if (name === 'research_stage' && typeof entry.stage === 'string') addStage(entry.stage)
+      else if (!['runtime_follow_up', 'chat_completed', 'text_delta'].includes(name)) addStage(name)
       if (['planning', 'running_model', 'running_tools', 'waiting_for_specialists', 'finalizing', 'completed', 'partial', 'failed', 'stopping', 'stopped', 'interrupted', 'budget_exhausted'].includes(name)) setAnalysisStatus(name)
       if (isTerminalAgentExecutionStatus(
         name, typeof entry.terminal === 'boolean' ? entry.terminal : undefined,

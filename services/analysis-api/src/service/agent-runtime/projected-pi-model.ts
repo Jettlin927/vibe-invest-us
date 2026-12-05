@@ -5,7 +5,8 @@ import {
   contentText, validateToolCall, type Tool,
 } from '@earendil-works/pi-ai'
 import { createHash, randomUUID } from 'node:crypto'
-import type { RuntimeSettings } from '@vibe-invest/contracts'
+import { isCriticReview, type CriticReview, type RuntimeSettings } from '@vibe-invest/contracts'
+import { finalizeMemo, memoLegacyView, memoShape, type MemoIssue } from './memo.js'
 
 import {
   CompactionGenerationError, createCompactionCoordinator, DEFAULT_KEEP_RECENT_TOKENS,
@@ -30,7 +31,10 @@ import {
   analysisModelTools, finalizationModelTools, financialSpecialistTools, flatFinalizationTools,
   flatResearchTools, newsSpecialistTools, technicalSpecialistTools,
 } from '../tools.js'
-import { validateReportCandidate } from '@vibe-invest/domain/report-validation'
+import {
+  salvageReport, softRepairReport, validateReportCandidate,
+  type ReportValidationContext,
+} from '@vibe-invest/domain/report-validation'
 import { factAliasIndexFromRecord, resolveFactAliases } from '../fact-aliases.js'
 
 type Fact = AnalyzeInput['knownFacts'][number]
@@ -50,10 +54,26 @@ type Batch = {
 
 const unavailableToolName = 'tool_not_available'
 
+
+/**
+ * 报告校验的三段式：严格校验 → 机械软修复 → 兜底落库。
+ * 只有结构性缺陷才回给模型修一次，绝不因为局部引用问题整单报废。
+ */
+function validateOrRepairReport(submitted: unknown, context: ReportValidationContext) {
+  const strict = validateReportCandidate(submitted, context)
+  if (strict.ok) return { ok: true as const, report: strict.report, repaired: false }
+  const repaired = validateReportCandidate(softRepairReport(submitted, context).report, context)
+  if (repaired.ok) return { ok: true as const, report: repaired.report, repaired: true }
+  const salvaged = validateReportCandidate(salvageReport(submitted, context), context)
+  if (salvaged.ok) return { ok: true as const, report: salvaged.report, repaired: true }
+  return { ok: false as const, errors: strict.errors }
+}
+
 export function createProjectedPiModel(options: ModelOptions = {}) {
   const modelGate = createConcurrencyGate()
   const toolGate = createConcurrencyGate()
   return {
+    supportsMemo: true,
     async *analyze(input: AnalyzeInput): AsyncGenerator<ModelEvent> {
       if (!input.toolRuntime) throw new Error('tool_runtime_required')
       const settings = input.runtimeSettings
@@ -192,8 +212,26 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
 
       const ordinaryFollowUp = Boolean(input.runtimeFollowUp
         && input.runtimeFollowUp.content.updateReport !== true)
-      const baseResearchTools = flatMode ? flatResearchTools : analysisModelTools
-      const baseFinalizationTools = flatMode ? flatFinalizationTools : finalizationModelTools
+      const memoInput = input.memo && { ...input.memo, symbol: input.symbol }
+      const memoTool = {
+        ...flatFinalizationTools[0]!,
+        description: '提交结构化买方研究备忘录，引用字段填事实短编号。各章节的结构见请求。',
+        parameters: { type: 'object' as const, properties: Object.fromEntries(Object.keys(memoShape).map((field) => (
+          [field, { description: JSON.stringify(memoShape[field as keyof typeof memoShape]),
+            ...(Array.isArray(memoShape[field as keyof typeof memoShape]) ? { type: 'array', items: {} }
+              : { type: ['object', 'null'] }) }]
+        ))), required: ['executiveSummary', 'coreThesis'], additionalProperties: false },
+      } as Tool
+      const baseResearchTools = memoInput ? [...flatResearchTools.filter(({ name }) => [
+        'read_filing_document', 'read_news_document', 'search_news_candidates', 'search_web_evidence',
+        'get_financial_metric_series', 'get_price_window',
+      ].includes(name)), memoTool] : flatMode ? flatResearchTools : analysisModelTools
+      const baseFinalizationTools = memoInput ? [memoTool] : flatMode ? flatFinalizationTools : finalizationModelTools
+      let draft: unknown
+      let draftIssues: MemoIssue[] = []
+      if (memoInput) queue.push({
+        type: 'research_stage', stage: 'research', operationId: `execution:${input.executionId}:memo:research`,
+      })
       const followUpResearchTools = ordinaryFollowUp
         ? baseResearchTools.filter(({ name }) => name !== 'submit_analysis_report')
         : baseResearchTools
@@ -234,17 +272,20 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
         initialStage: input.finalizationOnly ? 'finalization' : 'research',
         nextResearchTools: () => currentResearchTools(),
         nextFinalizationTools: () => ordinaryFollowUp ? [] : baseFinalizationTools,
-        toolRoundLimit: flatMode ? settings.flatAgentToolRounds : undefined,
+        toolRoundLimit: memoInput ? Math.min(2, settings.flatAgentToolRounds) : flatMode ? settings.flatAgentToolRounds : undefined,
         systemPrompt: effectiveSystemPrompt,
-        userPrompt: input.runtimeFollowUp
+        ...(memoInput && !ordinaryFollowUp ? { finalizationPrompt: '取证已完成。请立即使用 submit_analysis_report 提交备忘录，不再调用取证工具。' } : {}),
+        userPrompt: [input.runtimeFollowUp
           ? [input.runtimeFollowUp.content.message, runtimeFollowUpMessage(input.runtimeFollowUp, modelAliases),
               input.runtimeResume ? runtimeResumeMessage(input.runtimeResume, modelAliases) : '']
               .filter(Boolean).join('\n')
           : input.runtimeContext
           ? [runtimeContextMessage(input.runtimeContext, modelAliases), input.runtimeResume
             ? runtimeResumeMessage(input.runtimeResume, modelAliases) : ''].filter(Boolean).join('\n')
-          : input.userPrompt ?? '',
-        shouldRejectNextTurn: () => reportValidationState.exhausted,
+          : input.userPrompt ?? '', memoInput && !ordinaryFollowUp
+            ? '使用 submit_analysis_report 提交，字段格式如下：' + JSON.stringify(memoShape) : '']
+          .filter(Boolean).join('\n'),
+        shouldRejectNextTurn: () => !memoInput && reportValidationState.exhausted,
         prepareSpecialistBatch: input.prepareSpecialistBatch && !flatMode ? async (calls, batchId) => {
           const domainByTool = {
             run_news_analysis: 'news', run_fundamental_analysis: 'fundamental_valuation',
@@ -485,7 +526,16 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               return await (async (raw: unknown) => {
                 if (input.refreshKnownFacts) rememberFacts(await input.refreshKnownFacts())
                 const submitted = resolveFactAliases(raw, aliasIndex)
-                const validation = validateReportCandidate(submitted, flatMode ? {
+                if (memoInput) {
+                  draft = submitted
+                  const checked = finalizeMemo(submitted, memoInput, [...knownFacts.values()])
+                  draftIssues = checked.issues
+                  if (checked.issues.length && reportValidationState.failures++ === 0) {
+                    return failedReportValidation(checked.issues.map(({ path, rule }) => ({ path, rule, message: '请补充证据，或删除该处未经核验的判断。', allowedEvidenceTypes: [] })), submitted)
+                  }
+                  return { ...succeeded({ submitted: true }), report: memoLegacyView(checked.memo), terminate: true }
+                }
+                const validation = validateOrRepairReport(submitted, flatMode ? {
                   role: 'main' as const, knownFacts: [...knownFacts.values()],
                   agentMode: 'flat' as const, specialistStatuses: [], specialistReports: [],
                 } : {
@@ -507,7 +557,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
                 })
                 if (!validation.ok) {
                   reportValidationState.failures += 1
-                  if (reportValidationState.failures >= 3) reportValidationState.exhausted = true
+                  if (reportValidationState.failures >= 2) reportValidationState.exhausted = true
                   return failedReportValidation(validation.errors, submitted)
                 }
                 const report = legacyReport(validation.report)
@@ -525,10 +575,13 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
         },
       })
 
-      const task = main.then((outcome) => {
+      const task = main.catch((error) => {
+        if (!memoInput || ordinaryFollowUp || policyFailure
+          || !(error instanceof Error) || error.message !== 'report_tool_required') throw error
+        return { report: undefined, reportVersion: undefined, usage: undefined, stopReason: undefined, text: '' }
+      }).then(async (outcome) => {
         if (policyFailure) throw policyFailure
-        if (input.runtimeFollowUp && input.runtimeFollowUp.content.updateReport !== true
-          && !outcome.report) {
+        if (ordinaryFollowUp && !outcome.report) {
           queue.push({
             type: 'chat_completed', text: outcome.text, usage: outcome.usage,
             stopReason: outcome.stopReason,
@@ -536,10 +589,110 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           })
           return
         }
-        if (!outcome.report) throw new Error('report_tool_required')
+        let { report, reportVersion } = outcome
+        if (memoInput) {
+          let review: CriticReview | undefined
+          let revised = draft
+          const limitations: string[] = []
+          const phase = (stage: 'critic' | 'revision') => queue.push({
+            type: 'research_stage', stage, operationId: `execution:${input.executionId}:memo:${stage}`,
+          })
+          const compactFacts = [...aliasIndex.aliasToFactId.entries()].flatMap(([alias, factId]) => {
+            const fact = knownFacts.get(factId)
+            return fact && fact.type !== 'daily_bar'
+              ? [{ alias, type: fact.type, value: projectFactIds(fact.value, aliasIndex), date: fact.observedAt }]
+              : []
+          }).sort((left, right) => {
+            const priority = (alias: string) => 'DTVMENF'.indexOf(alias[0] ?? '')
+            return priority(left.alias) - priority(right.alias)
+          })
+          const evidence = {
+            symbol: input.symbol, horizon: memoInput.horizon, focusPrompt: memoInput.focusPrompt,
+            contextScope: input.runtimeContext?.content.contextScope, facts: compactFacts.slice(0, 110),
+            ...(memoInput.hasPosition ? { personalContext: input.runtimeContext?.content.personalContext } : {}),
+          }
+          const oneTurn = async (systemPrompt: string, message: string, tools: Tool[], timeoutMs: number) => {
+            const signal = AbortSignal.any([agentSignal, AbortSignal.timeout(timeoutMs)])
+            const request = await beginBudgetedModelRequest({
+              input, options, settings, modelGate, activeBudget, executionSignal: signal,
+            }, tools.length === 0)
+            try {
+              const stream = await raceWithAbort(() => Promise.resolve(provider.streamFn(provider.model, {
+                systemPrompt: securedSystemPrompt(systemPrompt), messages: [userMessage(message)],
+                tools: tools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
+              }, { signal: request.signal, structured: tools.length ? 'tool' : 'json' })), request.signal)
+              const finishable = finishableStream(stream, request.signal, request.finish, request.normalizeError)
+              for await (const _event of finishable) { /* consume provider response */ }
+              return await finishable.result()
+            } finally { request.finish() }
+          }
+          if (!draft && !input.finalizationOnly) {
+            try {
+              const answer = await oneTurn(input.systemPrompt + '\n证据已冻结。直接输出一个完整 JSON 候选；不要调用任何工具。',
+                JSON.stringify({ evidence, schema: memoShape }), [], 20_000)
+              if (answer.role === 'assistant' && answer.stopReason !== 'error') {
+                const parsed = readMemoJson(contentText(answer.content))
+                if (parsed.executiveSummary) draft = revised = resolveFactAliases(parsed, aliasIndex)
+              }
+            } catch (error) {
+              if (agentSignal.aborted) throw error
+            }
+          }
+          if (!input.runtimeFollowUp && !input.finalizationOnly) {
+            phase('critic')
+            const prompt = JSON.stringify({ evidence, draft: projectFactIds(draft, aliasIndex) })
+            try {
+              if (draft) {
+                const answer = await oneTurn(
+                  '你是独立只读反方风控。仅依据事实与用户关注点审稿，指出缺证据、估值与时机问题。'
+                    + '只输出 JSON，格式为 {"overallVerdict":"pass或revise","summary":"摘要","findings":'
+                    + '[{"id":"C1","severity":"high或medium或low","category":"missing_risk或weak_evidence或logic_gap或valuation_stretch或timing_risk或other","challenge":"具体质疑","evidence":["F1"],"suggestedRevision":"修订建议"}]}。',
+                  prompt, [], 18_000,
+                )
+                if (answer.role === 'assistant' && answer.stopReason !== 'error') {
+                  const parsed = readMemoJson(contentText(answer.content))
+                  const resolved = resolveFactAliases(parsed, aliasIndex)
+                  if (isCriticReview(resolved)) review = { ...resolved, findings: resolved.findings.slice(0, 5) }
+                }
+              }
+            } catch (error) {
+              if (agentSignal.aborted) throw error
+            }
+            if (!review) limitations.push('反方审稿未完成，相关结论仍需独立核验。')
+            phase('revision')
+            if (review) {
+              try {
+                const revisionShape = { ...memoShape, criticReview: { exchanges: [
+                  { id: 'C1', disposition: 'accepted|partially_accepted|rebutted', response: '针对该项质疑的具体回应' },
+                ] } }
+                const answer = await oneTurn(input.systemPrompt
+                  + '\n保留可核验的初稿内容，按反方意见修订。直接输出一个完整 JSON 对象。'
+                  + 'criticReview.exchanges 必须逐一回应 findings 中的全部 id，写明采纳方式和具体理由。'
+                  + '回应避免重复数字，优先说明如何修改结论、条件或风险。',
+                  JSON.stringify({ context: JSON.parse(prompt), review: projectFactIds(review, aliasIndex),
+                    validationIssues: draftIssues, schema: revisionShape }), [], 25_000)
+                if (answer.role === 'assistant' && answer.stopReason !== 'error') {
+                  const call = answer.content.find((part) => part.type === 'toolCall' && part.name === memoTool.name)
+                  const candidate = call?.type === 'toolCall' ? call.arguments : readMemoJson(contentText(answer.content))
+                  if (asRecord(candidate).executiveSummary) revised = resolveFactAliases(candidate, aliasIndex)
+                  else limitations.push('修订稿未完成，已保存可核验的初稿。')
+                } else limitations.push('修订稿未完成，已保存可核验的初稿。')
+              } catch (error) {
+                if (agentSignal.aborted) throw error
+                limitations.push('修订稿未完成，已保存可核验的初稿。')
+              }
+            }
+          }
+          const checked = finalizeMemo(revised, memoInput, [...knownFacts.values()], review, limitations)
+          report = memoLegacyView(checked.memo)
+          reportVersion = { kind: 'integrated', report: {
+            ...checked.memo, availability: report.limitations.length ? 'partial' : 'available',
+            gaps: checked.issues.map(({ path, rule, claim }) => ({ capability: 'report_validation', reason: rule, path, rule, claim })),
+          } }
+        }
+        if (!report) throw new Error('report_tool_required')
         queue.push({
-          type: 'completed', report: outcome.report, usage: outcome.usage,
-          reportVersion: outcome.reportVersion,
+          type: 'completed', report, usage: outcome.usage, reportVersion,
           stopReason: outcome.stopReason, operationId: `execution:${input.executionId}:report`,
         })
       }).then(() => queue.end(), (error) => {
@@ -795,12 +948,12 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           }
           if (name === 'submit_specialist_report') {
             await onStart()
-            const validation = validateReportCandidate(params, {
+            const validation = validateOrRepairReport(resolveFactAliases(params, aliasIndex), {
               role: 'news', knownFacts: [...knownFacts.values()],
             })
             if (!validation.ok) {
               validationState.failures += 1
-              if (validationState.failures >= 3) validationState.exhausted = true
+              if (validationState.failures >= 2) validationState.exhausted = true
               return failedReportValidation(validation.errors, params)
             }
             return {
@@ -951,12 +1104,12 @@ async function* runStructuredSpecialist(config: {
       }
       if (name === 'submit_specialist_report') {
         await onStart()
-        const validation = validateReportCandidate(resolveFactAliases(params, aliasIndex), {
+        const validation = validateOrRepairReport(resolveFactAliases(params, aliasIndex), {
           role: config.validationRole, knownFacts: [...knownFacts.values()],
         })
         if (!validation.ok) {
           validationState.failures += 1
-          if (validationState.failures >= 3) validationState.exhausted = true
+          if (validationState.failures >= 2) validationState.exhausted = true
           return failedReportValidation(validation.errors, params)
         }
         return {
@@ -1003,6 +1156,7 @@ async function runProjectedAgent(config: {
   completionMode?: 'report' | 'chat'
   invocationId?: string
   toolRoundLimit?: number
+  finalizationPrompt?: string
   shouldRejectNextTurn?: () => boolean
   chatCompletionBlocker?: () => string | undefined
   nextResearchTools?: () => Tool[]
@@ -1359,7 +1513,10 @@ async function runProjectedAgent(config: {
         })
         const stream = await raceWithAbort(() => Promise.resolve(config.provider.streamFn(model, {
           ...context, tools: visibleTools.map((tool) => ({ ...tool, label: tool.name } as PiAgentAdapterTool)),
-        }, { ...streamOptions, signal: request.signal })), request.signal)
+        }, {
+          ...streamOptions, signal: request.signal,
+          ...(stage === 'finalization' && config.finalizationPrompt ? { structured: 'tool' as const } : {}),
+        })), request.signal)
         return finishableStream(stream, request.signal, request.finish, (error) => {
           const normalized = request.normalizeError(error)
           if (normalized instanceof Error && isPolicyFailure(normalized)) {
@@ -1402,6 +1559,7 @@ async function runProjectedAgent(config: {
       if (stage === 'finalization' || config.activeBudget.exhausted() || toolRounds >= limit) {
         if (stage !== 'finalization') {
           stage = 'finalization'
+          if (config.finalizationPrompt) adapter.followUp(userMessage(config.finalizationPrompt))
           if (config.role === 'main' && completionMode === 'report') config.queue.push({
             type: 'lifecycle', status: 'budget_exhausted',
             operationId: `execution:${input.executionId}:budget-exhausted`,
@@ -1690,6 +1848,11 @@ function compactionSummaryContract(
 function parseToolResultRecord(message: Extract<PiAgentAdapterMessage, { role: 'toolResult' }>) {
   const text = contentText(message.content)
   try { return asRecord(JSON.parse(text)) } catch { return {} }
+}
+
+function readMemoJson(text: string) {
+  try { return asRecord(JSON.parse(text.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''))) }
+  catch { return {} }
 }
 
 async function beginBudgetedModelRequest(config: {

@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } fr
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 
-import { isTerminalAgentExecutionStatus } from '@vibe-invest/contracts'
+import { isMemoReportV2, isTerminalAgentExecutionStatus, type MemoReportV2 } from '@vibe-invest/contracts'
 
 import { productApi } from '../api/client.js'
 import { PriceChart, ValuationView } from '../components/charts.js'
@@ -20,6 +20,7 @@ import {
   trendVerdict,
 } from '../lib/format.js'
 import type { Fact, ResearchPageProps, ResearchRecord, ResearchSummary } from '../types.js'
+import { horizonLabels } from './analysis.js'
 import { ResearchTraceView, mainTrace, specialistLabel, traceTone, type SpecialistAgent } from './trace.js'
 
 /** 确定性估值的 value 结构比通用事实复杂，单独翻成一句人话。 */
@@ -39,6 +40,7 @@ function isReportOlderThan(createdAt: string | null | undefined, freshnessDays: 
 }
 
 const financialQualityLabels: Record<string, string> = {
+  diluted_share_count_increase: '稀释股数增加',
   inventory_outpaces_revenue: '存货增速超过营收',
   operating_margin_improvement: '经营利润率改善',
   operating_margin_deterioration: '经营利润率恶化',
@@ -155,6 +157,78 @@ function AssistantMarkdown({ text }: { text: string }) {
   >{text}</ReactMarkdown></div>
 }
 
+function MemoBody({ memo, facts, gaps, onCite, citeNumber }: {
+  memo: MemoReportV2; facts: Fact[]; gaps: NonNullable<ResearchRecord['gaps']>
+  onCite: (id: string) => void; citeNumber: (id: string) => number
+}) {
+  const summary = memo.executiveSummary
+  const stale = gaps.find(({ reason }) => reason === 'stale_period')?.details
+  const invalid = gaps.filter(({ capability }) => capability === 'report_validation')
+  const cite = (evidence: string[]) => evidence.map((id) => <button key={id} className="rs-cite"
+    type="button" aria-label={'查看证据 ' + citeNumber(id)} onClick={() => onCite(id)}>{citeNumber(id)}</button>)
+  const groups = [{ title: '多头依据', points: memo.bullCase }, { title: '空头依据', points: memo.bearCase }]
+  const valuation = memo.valuationAndTechnicals
+  const price = (amount: number | null) => amount === null ? '—' : formatMoney(amount)
+  return <>
+    {typeof stale?.standardizedThrough === 'string' && typeof stale.reportedThrough === 'string'
+      && <Banner tone="warn">财务数据截至 {stale.standardizedThrough}，公司已披露更新期间 {stale.reportedThrough}。</Banner>}
+    {!!invalid.length && <Banner tone="warn">部分判断因证据不足已移除。</Banner>}
+    <p className="rs-prose v-read">{summary.verdict}</p>
+    <Metrics items={[
+      { label: '现价', value: price(summary.currentPrice) },
+      { label: '支撑', value: price(summary.supportLevel) },
+      { label: '阻力', value: price(summary.resistanceLevel) },
+      { label: '估值区间', value: summary.valuationRange ? [summary.valuationRange.low, summary.valuationRange.high].map(price).join(' – ') : '—' },
+    ]} />
+    {memo.focusPrompt && <p className="rs-muted">关注重点 · {memo.focusPrompt}</p>}
+    {!!memo.coreThesis.length && <section className="memo-section"><h3>核心论点</h3>
+      <div className="rs-prose v-read">{memo.coreThesis.map((item, index) => <p key={index}>{item}</p>)}</div>
+    </section>}
+    {!!memo.catalysts.length && <section className="memo-section"><h3>近期催化</h3>
+      <ol>{memo.catalysts.map((row, index) => <li key={index}><b>{row.window}</b> {row.event} {cite(row.evidence)}
+        {row.impact && <p className="rs-prose">{row.impact}</p>}</li>)}</ol>
+    </section>}
+    {(memo.bullCase.length > 0 || memo.bearCase.length > 0) && <section className="memo-section memo-cases">
+      {groups.map(({ title, points }) => <section key={title}><h3>{title}</h3>
+        {points.length ? <ul>{points.map((row, index) => <li key={index}>{row.point} {cite(row.evidence)}</li>)}</ul>
+          : <p className="rs-muted">暂无可核实依据</p>}
+      </section>)}
+    </section>}
+    <section className="memo-section"><h3>估值与量价结构</h3>
+      <PriceChart facts={facts} marks={buildMarks(facts)} band={valuationBand(facts)} />
+      {valuation.valuationSummary && <p className="rs-prose v-read">{valuation.valuationSummary}</p>}
+      {valuation.technicalSummary && <p className="rs-prose v-read">{valuation.technicalSummary}</p>}
+      {valuation.targetPrice ? <p>{valuation.targetPrice.method} · {[valuation.targetPrice.range.low, valuation.targetPrice.range.high].map(price).join(' – ')}
+        {cite(valuation.targetPrice.evidence)}</p> : <p className="rs-muted">暂无经核验的目标价</p>}
+    </section>
+    {!!memo.scenarios.length && <section className="memo-section"><h3>情景推演</h3><div className="rs-scenarios">
+      {memo.scenarios.map((scenario, index) => <section key={index} className="rs-scenario">
+        <strong>{scenario.name}</strong><p>{scenario.condition}</p><p>{scenario.outcome}</p>
+      </section>)}
+    </div></section>}
+    {!!memo.invalidationConditions.length && <section className="memo-section"><h3>失效条件</h3><BulletList values={memo.invalidationConditions} /></section>}
+    {memo.positionPlaybook && <section className="memo-section memo-position"><h3>持仓剧本</h3>
+      <p>{memo.positionPlaybook.personalImpact}</p><p>{memo.positionPlaybook.actionPlan}</p>
+      <p>{memo.positionPlaybook.conditionalSuggestion}</p>
+    </section>}
+    {memo.criticReview && <details className="rs-evidence"><summary>反方审稿交锋 · {memo.criticReview.exchanges.length} 条</summary>
+      <section className="memo-section"><p>{memo.criticReview.summary}</p><ol>
+        {memo.criticReview.exchanges.map((row, index) => <li key={index}>
+          <Chip tone={row.severity === 'high' ? 'warn' : undefined}>{({ high: '高', medium: '中', low: '低' })[row.severity]}</Chip>
+          <p>{row.challenge} {cite(row.evidence)}</p>
+          <p>{({ accepted: '采纳', partially_accepted: '部分采纳', rebutted: '反驳' })[row.disposition]} · {row.response}</p>
+        </li>)}
+      </ol></section>
+    </details>}
+    {(memo.limitations.length > 0 || invalid.length > 0) && <details className="rs-evidence">
+      <summary>数据与分析限制</summary><section className="memo-section">
+      <BulletList values={memo.limitations} />
+      <ul>{invalid.map((gap, index) => <li key={index}>{gap.path} · {gap.reason === 'unsupported_numeric_claim' ? '数字无法核验' : '判断需要补证'}</li>)}</ul>
+      </section>
+    </details>}
+  </>
+}
+
 /* ---------- 报告 ---------- */
 
 /** 限制条目里常见「机器字段: 说明」结构：字段名映射成人话，原文留在 title 里。 */
@@ -217,9 +291,12 @@ function ResearchReport({ record, onUpdate, onDelete, deleting, onResume, onFoll
   }
   const facts = new Map(record.facts.map((fact) => [fact.id, fact]))
   const report = record.report
+  const memo = isMemoReportV2(report) ? report : null
   const evidenceIds = [...new Set([
     ...(report?.keyJudgments ?? []).flatMap((item) => item.evidence),
     ...(report?.supportingEvidence ?? []), ...(report?.contraryEvidence ?? []),
+    ...[...(memo?.bullCase ?? []), ...(memo?.bearCase ?? []), ...(memo?.catalysts ?? []),
+      ...(memo?.criticReview?.exchanges ?? [])].flatMap(({ evidence }) => evidence),
   ])]
   const quoteFact = record.facts.find((fact) => fact.type === 'quote')
   const indicatorFact = record.facts.find((fact) => fact.type === 'indicators')
@@ -233,7 +310,7 @@ function ResearchReport({ record, onUpdate, onDelete, deleting, onResume, onFoll
   )
   const conversation = projectChatMessages(record.messages ?? record.mainAgent?.events ?? [])
   const conversationLong = conversation.length > 2 || conversation.some((message) => message.text.length > 600)
-  const evidenceCount = report?.keyJudgments?.reduce((total, item) => total + item.evidence.length, 0) ?? 0
+  const evidenceCount = memo ? evidenceIds.length : report?.keyJudgments?.reduce((total, item) => total + item.evidence.length, 0) ?? 0
   return <article className="rs-report" id="rs-report-body">
     <header className="rs-report-head">
       <div className="rs-report-title">
@@ -249,11 +326,11 @@ function ResearchReport({ record, onUpdate, onDelete, deleting, onResume, onFoll
         </div>
       </div>
       <div className={`v-verdict${report?.trend ? '' : ' is-muted'}`}>
-        <strong>{trendVerdict(report?.trend)}</strong>
-        <small>未来 1—4 周</small>
+        <strong>{memo ? directionLabel(memo.executiveSummary.direction) : trendVerdict(report?.trend)}</strong>
+        <small>{memo ? [horizonLabels[memo.horizon], confidenceLabel(memo.executiveSummary.confidence)].join(' · ') : '未来 1—4 周'}</small>
       </div>
     </header>
-      <ReportOutline containerId="rs-report-body" />
+      {!memo && <ReportOutline containerId="rs-report-body" />}
     {record.selectedReportVersion && <p role="status" className="rs-version-note">
       正在查看历史报告版本 {record.selectedReportVersion.version} · {formatAnalysisDate(record.selectedReportVersion.createdAt)}
     </p>}
@@ -264,6 +341,9 @@ function ResearchReport({ record, onUpdate, onDelete, deleting, onResume, onFoll
     </Banner>}
     {stale && <Banner tone="warn">此报告可能过期：已超过当前 {freshnessDays} 天时效阈值。</Banner>}
 
+    {memo ? <MemoBody memo={memo} facts={record.facts} gaps={record.gaps ?? []}
+      onCite={(id) => focusEvidence(evidencePrefix + '-fact-' + (evidenceIds.indexOf(id) + 1))}
+      citeNumber={(id) => evidenceIds.indexOf(id) + 1} /> : <>
     <section className="rs-hero" aria-label="行情与市场状态">
       <div className="rs-hero-quote">
         <p className="v-eyebrow">当前价格</p>
@@ -376,6 +456,8 @@ function ResearchReport({ record, onUpdate, onDelete, deleting, onResume, onFoll
         </ul>
         : <p className="rs-muted">这份报告没有登记额外的数据限制说明。</p>}
     </section>
+
+    </>}
 
     <details
       className="rs-evidence"
@@ -533,7 +615,7 @@ function incidentsOf(record: ResearchRecord | null) {
   for (const capability of capabilities) {
     const sources = Array.isArray(capability.sources) ? capability.sources.map(asRecord) : []
     for (const source of sources) {
-      if (source.status === 'failed') {
+      if (source.status === 'failed' || source.status === 'unavailable') {
         incidents.push({
           tone: 'warn',
           text: `数据源失败：${capabilityName(String(capability.capability))} · ${String(source.source ?? '未知来源')}${typeof source.error === 'string' ? `（${source.error}）` : ''}`,

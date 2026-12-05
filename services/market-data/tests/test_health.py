@@ -183,7 +183,7 @@ def test_financial_overview_hides_xbrl_mapping_and_returns_official_facts(monkey
         source="sec", sourceReference="https://www.sec.gov/Archives/example", evidenceLevel="reported_financial",
     )])
     monkeypatch.setattr("app.service.financial_data.financial_overview_facts", lambda symbol, now, source: (
-        {"symbol": symbol, "latestPeriod": "2026-Q2", "qualityFlags": []}, expected.facts, expected.sources,
+        {"symbol": symbol, "latestPeriod": "2026-Q2", "qualityFlags": []}, expected.facts, expected.sources, expected.gaps,
     ))
 
     response = TestClient(app).post("/v1/financial-overview", params={"symbol": "nvda"})
@@ -209,7 +209,7 @@ def test_financial_metric_series_http_returns_complete_pagination_metadata(monke
 
     assert response.status_code == 200
     assert response.json() == {
-        "facts": [], "sources": [], "eligibility": None,
+        "facts": [], "sources": [], "eligibility": None, "gaps": [],
         "returnedCount": 0, "totalCount": 4, "nextCursor": None, "truncated": False,
     }
 
@@ -232,7 +232,7 @@ def test_valuation_evidence_http_returns_host_calculated_facts_and_method_states
             evidenceLevel="deterministic_valuation",
         )],
     )
-    monkeypatch.setattr("app.service.financial_data.valuation_evidence_result", lambda symbol, now, quote, source, fundamentals: expected)
+    monkeypatch.setattr("app.service.financial_data.valuation_evidence_result", lambda symbol, now, quote, source, fundamentals, history: expected)
 
     response = TestClient(app).post("/v1/valuation-evidence", params={"symbol": "nvda"})
 
