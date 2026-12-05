@@ -60,7 +60,8 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
     for (const claim of checked.rejected) issue(path, 'unsupported_numeric_claim', claim)
     return checked.text
   }
-  const texts = (value: unknown, path: string) => list(value).map((item, index) => read(item, `${path}[${index}]`)).filter(Boolean)
+  const texts = (value: unknown, path: string, scenarioCondition = false) => list(value)
+    .map((item, index) => read(item, `${path}[${index}]`, globalIds, scenarioCondition)).filter(Boolean)
   const summary = record(source.executiveSummary)
   const originalTitle = read(summary.title, 'executiveSummary.title')
   const title = originalTitle || `${input.symbol} 研究备忘录`
@@ -171,7 +172,7 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
       const outcome = read(row.outcome, `${at}.outcome`)
       return name && condition && outcome ? [{ name, condition, outcome }] : []
     }),
-    invalidationConditions: texts(source.invalidationConditions, 'invalidationConditions'),
+    invalidationConditions: texts(source.invalidationConditions, 'invalidationConditions', true),
     positionPlaybook: personalImpact ? { personalImpact, actionPlan: read(position.actionPlan, 'positionPlaybook.actionPlan'),
       conditionalSuggestion: read(position.conditionalSuggestion, 'positionPlaybook.conditionalSuggestion') } : null,
     criticReview, supportingEvidence: [...new Set([...supportingEvidence, ...snapshotEvidence, ...fallbackMultiples.map(({ id }) => id)])],

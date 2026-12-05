@@ -66,9 +66,10 @@ function claimContext(statement: string, index: number) {
   const ttm = [...prefix.matchAll(periodScope)].length > 0
   const measure = label ? prefix.slice(label.index + label[0].length) : prefix
   const relation = /同比|\byoy\b/i.test(measure) ? 'yoy' : /环比|\bqoq\b/i.test(measure) ? 'qoq' : undefined
+  const volumeContext = prefix.split(/[（）()]|同时|并且/).at(-1) ?? ''
   const volumeThreshold = metric === 'volume_ratio'
-    && /(?:回升至|升至|降至|超过|低于|达到|跌破|大于|小于|高于|不低于|不高于|≥|≤|>|<)\s*$/.test(measure)
-    && !/(?:当前|目前|最新|已经|已回升|实际)/.test(prefix)
+    && /(?:回升至|升至|降至|超过|低于|达到|跌破|大于|小于|高于|不低于|不高于|阈值(?:为)?|≥|≤|>|<)\s*$/.test(measure)
+    && !/(?:当前|目前|最新|已|实际)/.test(volumeContext)
   return { metric, period, ttm, relation, volumeThreshold, rangeContext: /敏感性|区间|[（(]/.test(measure),
     supplemental: /\b8\s*[-‑–—]?\s*K\b|未审计|补充披露/i.test(prefix) }
 }
