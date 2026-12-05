@@ -3980,3 +3980,43 @@ test('系统指令要求先取冻结上下文、逐项引用依据并按缺口�
   assert.match(systemPrompt, /不重新计算/)
   await app.close()
 })
+
+test('Memo 技术窗口只携带同来源与截止时点的二十根日线', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'vibe-memo-technical-window-'))
+  const sourceReference = 'source://primary/NVDA/history'
+  const daily = Array.from({ length: 30 }, (_, index) => {
+    const observedAt = new Date(Date.UTC(2026, 10, index + 1)).toISOString().slice(0, 10)
+    return { ...fact, id: 'memo-primary-' + index, type: 'daily_bar', sourceReference,
+      observedAt, value: { date: observedAt, close: 200 + index } }
+  })
+  const other = daily.map((bar) => ({ ...bar, sourceReference: 'source://backup/NVDA/history', id: 'backup-' + bar.id }))
+  let modelContext: any
+  const app = buildApp({
+    storageKey: join(dir, 'storage'),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({ symbol, facts: [fact, ...daily, ...other], gaps: [] }),
+    getTechnicalEvidence: async () => ({ facts: [{
+      ...fact, id: 'memo-technical', type: 'technical_evidence', sourceReference,
+      value: { actualStart: '2026-11-01', actualEnd: '2026-11-25', totalBarCount: 25 },
+    }] }),
+    model: {
+      supportsMemo: true,
+      async *analyze(input) {
+        modelContext = input.runtimeContext?.content
+        yield { type: 'completed', report }
+      },
+    },
+  })
+  try {
+    const job = (await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })).json()
+    await waitForStatus(app as any, job.analysisId, 'completed')
+    const bars = modelContext.recentDailyBars
+    assert.equal(bars.length, 20)
+    assert.ok(bars.every((bar: any) => bar.sourceReference === sourceReference))
+    const scope = modelContext.contextScope
+    assert.equal(scope.providedDailyBarCount, bars.length)
+    assert.equal(scope.providedStart, bars[0].observedAt)
+    assert.equal(scope.providedEnd, '2026-11-25')
+    assert.equal(scope.technicalWindow.totalBarCount, 25)
+  } finally { await app.close() }
+})
