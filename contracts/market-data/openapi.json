@@ -785,6 +785,23 @@
               }
             ],
             "title": "Evidencelevel"
+          },
+          "marketSession": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "regular",
+                  "regular_close",
+                  "pre_market",
+                  "after_hours"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Marketsession"
           }
         },
         "type": "object",

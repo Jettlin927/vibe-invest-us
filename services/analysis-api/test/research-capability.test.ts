@@ -294,3 +294,18 @@ test('NET 的公开报价允许同时查询 SPY 与 QQQ，保留其他标的作�
   assert.equal((result.result.quotes as unknown[]).length, 3)
   assert.equal((await quote(['NET', 'NVDA'])).result.error, 'tool_symbol_not_allowed')
 })
+
+
+test('报告投影保留单独的 8-K 财务口径与 SEC 附件链接', () => {
+  const reference = 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000088/supplementalfinancialinfor.htm'
+  const value = {
+    classification: 'supplemental', form: '8-K', exhibit: '99.3', filingId: '0001045810-26-000088',
+    basis: 'US GAAP', audited: false, filingStatus: 'furnished', scope: 'quarter', period: 'FY2027Q3',
+    periodEnd: '2026-10-25', filedAt: '2026-11-17', formalThrough: '2026-07-26',
+    metrics: [{ metric: 'revenue', value: 115_844_000_000, unit: 'USD' }],
+  }
+  const fact = { id: 'supplement:NVDA', type: 'supplemental_financial', source: 'sec',
+    observedAt: '2026-10-25', fetchedAt: '2026-12-06', sourceReference: reference,
+    evidenceLevel: 'reported_financial', value }
+  assert.deepEqual(projectResearchView(fact), fact)
+})

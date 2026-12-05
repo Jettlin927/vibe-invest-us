@@ -34,7 +34,7 @@ export type PortfolioEvent = {
   amount: number | null; realizedProfitLoss: number | null; note: string; createdAt: string
 }
 export type ResearchSummary = { id: string; symbol: string; status: string; terminal?: boolean; createdAt?: string; reportCreatedAt?: string | null; error?: string | null; starred?: boolean; note?: string; report?: { title?: string; trend?: string } }
-export type Fact = { id: string; type: string; value: unknown; observedAt: string; fetchedAt?: string; source: string; sourceReference: string }
+export type Fact = { id: string; type: string; value: unknown; observedAt: string; fetchedAt?: string; source: string; sourceReference: string; marketSession?: 'regular' | 'regular_close' | 'pre_market' | 'after_hours' }
 export type Report = {
   title?: string; marketState?: string; trend?: string; drivers?: string[]
   supportingEvidence?: string[]; contraryEvidence?: string[]

@@ -7,6 +7,7 @@ from hashlib import sha256
 from typing import Any, Iterable, List, Optional, Union
 from urllib.parse import urlsplit
 
+from app.adapters.sec_disclosures import nvda_supplemental_financials
 from app.adapters.sources import SourceCoolingDown
 from app.domain.indicators import calculate_indicators
 from app.domain.models import (
@@ -49,11 +50,12 @@ def build_financial_context(
     valuation_source: Optional[Any] = None,
 ) -> FinancialContext:
     normalized_symbol = symbol.upper()
+    history_sources = list(history_sources)
     quote_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
         _first_available, list(quote_sources), normalized_symbol,
     )
     history_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
-        _first_available_history_range, list(history_sources), normalized_symbol,
+        _first_available_history_range, history_sources, normalized_symbol,
         (now - timedelta(days=550)).date().isoformat(), now.date().isoformat(), 252,
     )
     news_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
@@ -118,6 +120,16 @@ def build_financial_context(
         indicators = calculate_indicators([bar if isinstance(bar, DailyBar) else DailyBar(**bar) for bar in history_bars])
 
     facts = _atomic_facts(normalized_symbol, now, quote, history, news, fundamentals)
+    close_source = next((source for source in history_sources if source.name == history.adopted_source
+                         and hasattr(source, "fetch_regular_close")), None)
+    if close_source is not None and history_bars:
+        try:
+            bar = history_bars[-1]
+            close = _accepted_quote(close_source.fetch_regular_close(normalized_symbol, bar))
+            facts.append(_quote_fact(normalized_symbol, now, close_source.name, close, "regular_close"))
+        except Exception as error:
+            gaps.append(DataGap(capability="regular_close", reason=_safe_error(error),
+                                category="source_unavailable", details={"source": close_source.name}))
     if indicators is not None:
         facts.append(AtomicFact(
             id=f"fact:{normalized_symbol}:indicators:{now.isoformat()}", type="indicators",
@@ -150,6 +162,9 @@ def financial_overview_facts(symbol: str, now: datetime, fundamentals_source: Op
     if isinstance(result.value, dict):
         _append_financial_facts(facts, normalized_symbol, now, result)
     value = result.value if isinstance(result.value, dict) else {}
+    supplement = nvda_supplemental_financials(normalized_symbol, now, value)
+    if supplement:
+        facts.append(supplement)
     periods = [*value.get("quarters", []), *value.get("annuals", [])]
     overview = {
         "symbol": normalized_symbol,
@@ -668,7 +683,7 @@ def technical_evidence_result(symbol: str, start_date: str, end_date: str, now: 
         "keyLevels": {"support": support, "resistance": resistance},
         "conflicts": conflicts,
     }
-    fingerprint = sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
+    fingerprint = sha256(json.dumps([history.adopted_source, value], sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:16]
     fact = AtomicFact(
         id=f"fact:{normalized_symbol}:technical-evidence:{fingerprint}",
         type="technical_evidence", value=value, observedAt=bars[-1].date,
@@ -711,7 +726,7 @@ def price_window_result(symbol: str, start_date: str, end_date: str, cursor: Opt
     page = sampled[offset:offset + page_size]
     source = history.adopted_source or "unknown"
     facts = [AtomicFact(
-        id=f"fact:{normalized_symbol}:price-window:{sampling}:{bar.date}",
+        id=f"fact:{normalized_symbol}:price-window:{source}:{sampling}:{bar.date}",
         type="price_window_bar", value=bar.model_dump(), observedAt=bar.date,
         fetchedAt=now.isoformat(), source=source,
         sourceReference=f"source://{source}/{normalized_symbol}/history",
@@ -792,12 +807,7 @@ def _atomic_facts(symbol, now, quote, history, news, fundamentals):
     facts = []
     for observation in quote.observations:
         value = observation.value if isinstance(observation.value, Quote) else Quote(**observation.value)
-        facts.append(AtomicFact(
-            id=f"fact:{symbol}:quote:{observation.source}:{value.observed_at.isoformat()}",
-            type="quote", value=value.price, observedAt=value.observed_at.isoformat(),
-            fetchedAt=now.isoformat(), source=observation.source,
-            sourceReference=value.source_reference,
-        ))
+        facts.append(_quote_fact(symbol, now, observation.source, value))
     for observation in history.observations:
         if not isinstance(observation.value, list):
             continue
@@ -823,8 +833,12 @@ def _atomic_facts(symbol, now, quote, history, news, fundamentals):
             facts.append(read_news_document_fact(
                 candidate, now, lambda _url, limit: (body[:limit], "text/plain", len(body) > limit, news_item.url),
             ))
-    if isinstance(fundamentals.value, dict):
+    formal = fundamentals.value if isinstance(fundamentals.value, dict) else None
+    if formal is not None:
         _append_financial_facts(facts, symbol, now, fundamentals)
+    supplement = nvda_supplemental_financials(symbol, now, formal)
+    if supplement:
+        facts.append(supplement)
     return facts
 
 
@@ -948,9 +962,27 @@ def _fetch_first_available(sources, symbol: str):
     return results
 
 
+def _quote_fact(symbol, now, source, quote, fact_type="quote"):
+    session_id = f":{quote.market_session}" if quote.market_session else ""
+    return AtomicFact(
+        id=f"fact:{symbol}:{fact_type}:{source}:{quote.observed_at.isoformat()}{session_id}",
+        type=fact_type, value=quote.price, observedAt=quote.observed_at.isoformat(),
+        fetchedAt=(quote.fetched_at or now).isoformat(), source=source, sourceReference=quote.source_reference,
+        marketSession=quote.market_session, evidenceLevel="verified_market" if fact_type == "regular_close" else None,
+    )
+
+
+def _accepted_quote(quote):
+    received_at = datetime.now(quote.observed_at.tzinfo) if quote.observed_at.tzinfo else None
+    if received_at is None or quote.observed_at > received_at:
+        raise ValueError("future_quote_timestamp" if received_at else "invalid_quote_timestamp")
+    return quote.model_copy(update={"fetched_at": received_at})
+
+
 def _fetch_source(source, symbol: str):
     try:
-        return source, source.fetch(symbol), None
+        result = source.fetch(symbol)
+        return source, _accepted_quote(result) if isinstance(result, Quote) else result, None
     except Exception as error:
         return source, None, error
 

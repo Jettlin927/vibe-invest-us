@@ -11,6 +11,8 @@ export const memoSystemPrompt = [
   '报告只用自然中文。正文不得写内部字段名、工具名或错误码。引用数组填写事实短编号。',
   '区分已核实的公司披露、可计算数据与新闻线索。只有核实后的内容可支持事实主张。',
   '任何数字必须可从引用事实直接找到或重算。全窗口最大回撤不得绑定到其他高低点。',
+  '行情写明交易时段。正常收盘使用 SIP 官方收盘证据，盘后成交使用带盘后标记的成交证据。情景条件的量比阈值用假设表述。',
+  '引用补充财务业绩的分句须标明 8-K 未审计披露、实际财季和截止日。正式财务序列、TTM 与估值继续使用正式申报事实的口径。',
   '估值只有当前倍数时可解释敏感性区间，但没有经过验证的价格锚时目标价和估值价格区间均填 null。',
   '回应用户关注点。持仓条件剧本仅在有持仓时提交。缺证据时明确说明限制，不臆造。',
 ].join('\n')
@@ -50,11 +52,11 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
   const supportingEvidence = cite(source.supportingEvidence, 'supportingEvidence')
   const contraryEvidence = cite(source.contraryEvidence, 'contraryEvidence')
   const globalIds = [...supportingEvidence, ...contraryEvidence]
-  const read = (value: unknown, path: string, ids = globalIds) => {
+  const read = (value: unknown, path: string, ids = globalIds, scenarioCondition = false) => {
     const statement = text(value)
     if (internalTerms.test(statement)) { issue(path, 'internal_term'); return '' }
     if (!statement) return ''
-    const checked = auditNumericClaims(statement, ids.flatMap((id) => byId.get(id) ?? []))
+    const checked = auditNumericClaims(statement, ids.flatMap((id) => byId.get(id) ?? []), scenarioCondition)
     for (const claim of checked.rejected) issue(path, 'unsupported_numeric_claim', claim)
     return checked.text
   }
@@ -148,7 +150,7 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
       technicalSummary: read(valuation.technicalSummary, 'valuationAndTechnicals.technicalSummary'), targetPrice },
     scenarios: list(source.scenarios).flatMap((item, index) => {
       const row = record(item), at = `scenarios[${index}]`
-      const name = read(row.name, `${at}.name`), condition = read(row.condition, `${at}.condition`)
+      const name = read(row.name, `${at}.name`), condition = read(row.condition, `${at}.condition`, globalIds, true)
       const outcome = read(row.outcome, `${at}.outcome`)
       return name && condition && outcome ? [{ name, condition, outcome }] : []
     }),

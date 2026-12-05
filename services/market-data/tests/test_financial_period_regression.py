@@ -224,3 +224,47 @@ def test_ytd_uses_original_comparable_baseline_when_a_later_filing_exists():
     assert quarter["value"] == 20
     raw = {fact["fact_id"]: fact["value"] for fact in report["reported_facts"]}
     assert [raw[identity] for identity in quarter["input_fact_ids"]] == [10, 30]
+
+
+def test_nvda_8k_supplement_is_visible_in_context_and_overview_without_changing_ttm():
+    from datetime import datetime, timezone
+    from app.service.context import build_financial_context, financial_overview_facts
+
+    snapshot = json.loads((Path(__file__).with_name("fixtures") / "nvda-2026-12-03.json").read_text(encoding="utf-8"))
+    formal = build_financials("NVDA", snapshot["companyfacts"], "https://data.sec.gov/api/xbrl/companyfacts/CIK0001045810.json")
+    now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+
+    class Source:
+        name = "sec"
+        def fetch(self, symbol):
+            assert symbol == "NVDA"
+            return formal
+
+    overview, facts, _, _ = financial_overview_facts("NVDA", now, Source())
+    supplement = next(f for f in facts if f.type == "supplemental_financial")
+    assert overview["latestPeriod"] == "CY2026Q3"
+    assert supplement.observedAt == "2026-10-25"
+    assert supplement.value["formalThrough"] == "2026-07-26"
+    assert supplement.value["period"] == "FY2027Q3" and supplement.value["audited"] is False
+    assert supplement.value["filingStatus"] == "furnished"
+    assert supplement.value["exhibit"] == "99.3" and "000104581026000088" in supplement.sourceReference
+    rows = {m["metric"]: (m["value"], m["unit"]) for m in supplement.value["metrics"]}
+    assert rows == {"revenue": (115_844_000_000, "USD"), "gross_profit": (86_676_000_000, "USD"),
+                    "operating_income": (77_520_000_000, "USD"), "net_income": (65_287_000_000, "USD"),
+                    "eps_diluted": (2.70, "USD/share")}
+    assert formal["ttm"]["values"]["revenue"]["value"] == 302_969_000_000
+
+    context = build_financial_context("NVDA", now, [], [], [], Source())
+    assert next(f for f in context.facts if f.type == "supplemental_financial").id == supplement.id
+
+
+def test_curated_supplement_respects_publication_and_formal_replacement():
+    from datetime import datetime, timezone
+    from app.adapters.sec_disclosures import nvda_supplemental_financials
+
+    now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    formal = {"quarters": [{"values": {"revenue": {"status": "available", "observed_at": "2026-10-25"}}}]}
+    assert nvda_supplemental_financials("NVDA", now, formal) is None
+    assert nvda_supplemental_financials("NET", now, None) is None
+    assert nvda_supplemental_financials("NVDA", datetime(2026, 11, 16, tzinfo=timezone.utc), None) is None
+    assert nvda_supplemental_financials("NVDA", now, None) is not None

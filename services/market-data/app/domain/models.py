@@ -4,12 +4,17 @@ from typing import Any, List, Literal, Optional
 from pydantic import BaseModel, Field
 
 
+MarketSession = Literal['regular', 'regular_close', 'pre_market', 'after_hours']
+
+
 class Quote(BaseModel):
     price: float
     observed_at: datetime
     source_reference: str
     market_cap: Optional[float] = None
     previous_close: Optional[float] = None
+    market_session: Optional[MarketSession] = None
+    fetched_at: Optional[datetime] = None
 
 
 class DailyBar(BaseModel):
@@ -85,6 +90,7 @@ class AtomicFact(BaseModel):
     source: str
     sourceReference: str
     evidenceLevel: Optional[str] = None
+    marketSession: Optional[MarketSession] = None
 
 
 class FactQueryResult(BaseModel):

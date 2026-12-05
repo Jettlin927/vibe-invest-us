@@ -10,9 +10,7 @@
     { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 8 }
   ],
   "history": [
-    { "name": "yahoo", "enabled": true, "priority": 10, "timeout_seconds": 3 },
-    { "name": "sina", "enabled": true, "priority": 20, "timeout_seconds": 4 },
-    { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 12 }
+    { "name": "alpaca", "enabled": true, "priority": 10, "timeout_seconds": 12 }
   ],
   "news": [
     { "name": "alpaca", "enabled": true, "priority": 10, "timeout_seconds": 3 },

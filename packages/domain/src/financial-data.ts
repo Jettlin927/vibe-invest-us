@@ -7,6 +7,7 @@ export type FinancialFact = {
   source: string
   sourceReference: string
   evidenceLevel?: string
+  marketSession?: 'regular' | 'regular_close' | 'pre_market' | 'after_hours'
 }
 
 export type FinancialContext = {
