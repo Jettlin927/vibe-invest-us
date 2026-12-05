@@ -2772,7 +2772,7 @@ test('分析轨迹可展开查看各能力的数据源状态与错误', async ()
 
 test('设置页展示当前、默认、修改时间与运行 execution 冻结值并可保存和恢复', async () => {
   setupDom()
-  let currentRounds = 100
+  let currentMinutes = 100
   let currentRevision = 2
   const requests: Array<{ url: string; method: string }> = []
   const settingsResponse = () => ({
@@ -2780,12 +2780,12 @@ test('设置页展示当前、默认、修改时间与运行 execution 冻结值
     current: {
       id: currentRevision,
       createdAt: '2026-08-13T03:00:00.000Z',
-      values: runtimeSettings({ mainAgentToolRounds: currentRounds }),
+      values: runtimeSettings({ researchActiveMinutes: currentMinutes }),
     },
     defaults: runtimeSettings(),
     activeExecutions: [{
       executionId: 'execution-1', id: 1, createdAt: '2026-08-13T02:55:00.000Z',
-      values: runtimeSettings({ mainAgentToolRounds: 20 }),
+      values: runtimeSettings({ researchActiveMinutes: 10 }),
     }],
   })
   globalThis.fetch = async (input, init) => {
@@ -2794,13 +2794,13 @@ test('设置页展示当前、默认、修改时间与运行 execution 冻结值
     if (url === '/api/settings' && (!init?.method || init.method === 'GET')) return Response.json(settingsResponse())
     if (url === '/api/settings' && init?.method === 'PUT') {
       requests.push({ url, method: init.method })
-      currentRounds = JSON.parse(String(init.body)).mainAgentToolRounds
+      currentMinutes = JSON.parse(String(init.body)).researchActiveMinutes
       currentRevision += 1
       return Response.json(settingsResponse().current)
     }
     if (url === '/api/settings/defaults' && init?.method === 'POST') {
       requests.push({ url, method: init.method })
-      currentRounds = 20
+      currentMinutes = 10
       currentRevision += 1
       return Response.json(settingsResponse().current)
     }
@@ -2817,10 +2817,10 @@ test('设置页展示当前、默认、修改时间与运行 execution 冻结值
   await view.findByText(/上次修改：2026年8月13日/)
   await view.findByText(/运行 execution execution-1/)
   await view.findByText(/研究 10 分钟.*墙钟 45 分钟.*研究\/模型\/工具并发 2\/4\/8.*Freshness 7 天.*Compaction 保留 16,384 Token/)
-  const rounds = view.getByRole('spinbutton', { name: '主 Agent 轮次' })
+  const rounds = view.getByRole('spinbutton', { name: '研究时长（分钟）' })
   assert.equal((rounds as HTMLInputElement).value, '100')
-  assert.equal((rounds as HTMLInputElement).max, '500')
-  assert.match(rounds.parentElement?.textContent ?? '', /默认 20/)
+  assert.equal((rounds as HTMLInputElement).max, '240')
+  assert.match(rounds.parentElement?.textContent ?? '', /默认 10/)
 
   await user.clear(rounds)
   await user.type(rounds, '120')
@@ -2828,7 +2828,7 @@ test('设置页展示当前、默认、修改时间与运行 execution 冻结值
   assert.deepEqual(requests[0], { url: '/api/settings', method: 'PUT' })
   await user.click(view.getAllByRole('button', { name: '恢复此项' })[0]!)
   assert.deepEqual(requests[1], { url: '/api/settings', method: 'PUT' })
-  await waitFor(() => assert.equal((view.getByRole('spinbutton', { name: '主 Agent 轮次' }) as HTMLInputElement).value, '20'))
+  await waitFor(() => assert.equal((view.getByRole('spinbutton', { name: '研究时长（分钟）' }) as HTMLInputElement).value, '10'))
   await user.click(view.getByRole('button', { name: '恢复全部默认值' }))
   assert.deepEqual(requests[2], { url: '/api/settings/defaults', method: 'POST' })
 })
