@@ -4020,3 +4020,44 @@ test('Memo 技术窗口只携带同来源与截止时点的二十根日线', asy
     assert.equal(scope.technicalWindow.totalBarCount, 25)
   } finally { await app.close() }
 })
+
+
+test('报告保留一份同期间同指标的财务口径缺口以及各自独立的缺口', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vibe-prefetch-gap-dedup-'))
+  const periodGap = {
+    capability: 'fundamentals', reason: 'period_scope_ambiguous',
+    details: { metric: 'capex', period: 'CY2023Q1' },
+  }
+  const otherPeriodGap = { ...periodGap, details: { metric: 'capex', period: 'CY2022Q4' } }
+  const valuationGap = { capability: 'valuation_methods', reason: 'current_multiples_only', category: 'capability_missing' }
+  const app = buildApp({
+    storageKey: join(dir, 'storage'),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({
+      symbol, facts: [fact], gaps: [{ ...periodGap, category: null }, { ...valuationGap, details: null }],
+    }),
+    getFinancialOverview: async () => ({
+      overview: {},
+      facts: [{ ...fact, id: 'fact:NVDA:dedup:revenue', type: 'reported_financial' }],
+      gaps: [{ details: { period: 'CY2023Q1', metric: 'capex' }, reason: periodGap.reason, capability: periodGap.capability },
+        otherPeriodGap],
+      sources: [{ source: 'sec-a', status: 'failed', error: 'source_busy' }, { source: 'sec-b', status: 'failed', error: 'source_busy' }],
+    }),
+    getValuationEvidence: async () => ({ facts: [], gaps: [valuationGap] }),
+    model: fakeModel(),
+  })
+  t.after(() => app.close())
+  await app.ready()
+  assert.equal((await app.inject({
+    method: 'PUT', url: '/api/settings', payload: { agentModeFlat: 1 },
+  })).statusCode, 200)
+  const created = await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })
+  const id = created.json().analysisId
+  await waitForStatus(app, id, 'completed')
+  const exported = await app.inject({ method: 'GET', url: '/api/research/' + id + '/export' })
+  const gaps = exported.json().snapshot.gaps as Array<Record<string, unknown>>
+  const periods = gaps.filter(({ reason }) => reason === 'period_scope_ambiguous')
+  assert.deepEqual(periods.map(({ capability, reason, details }) => ({ capability, reason, details })), [periodGap, otherPeriodGap])
+  assert.equal(gaps.filter(({ reason }) => reason === 'current_multiples_only').length, 1)
+  assert.deepEqual(gaps.filter(({ reason }) => reason === 'source_busy').map(({ source }) => source), ['sec-a', 'sec-b'])
+})
