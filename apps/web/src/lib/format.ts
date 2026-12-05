@@ -80,7 +80,7 @@ export function factHeadline(fact: Fact) {
     return `${financialMetricLabels[metric] ?? metric} · ${amount}${value.period ? ` · ${value.period}` : ''}`
   }
   if (fact.type === 'financial_quality_flag') return `${String(value.flagType ?? '财务质量警示')}${value.period ? ` · ${value.period}` : ''}`
-  if (fact.type === 'quote') return formatMoney(Number(fact.value))
+  if (fact.type === 'quote' || fact.type === 'regular_close') return formatMoney(Number(fact.value))
   if (fact.type === 'daily_bar') return `${String(value.date ?? fact.observedAt).slice(0, 10)} · 收 ${formatMoney(Number(value.close))} · 成交量 ${formatCompact(Number(value.volume))}`
   if (fact.type === 'news') return String(value.title ?? value.summary ?? '新闻条目')
   if (fact.type === 'indicators') return `MA5 ${formatMaybeMoney(value.ma_5)} · MA20 ${formatMaybeMoney(value.ma_20)} · RSI ${formatMaybeNumber(value.rsi_14)}`
@@ -94,7 +94,7 @@ export function safeReference(value: string) {
 }
 
 export function factLabel(type: string) {
-  return ({'quote': '当前价格', daily_bar: '历史行情', news: '相关新闻', indicators: '技术指标', valuation: '估值结果', dilutedEps: '每股收益', revenue: '营业收入', netIncome: '净利润', operatingCashFlow: '经营现金流', derived_financial_metric: '财务指标', reported_financial: '财报数据', financial_quality_flag: '财务质量警示', company_event: '公司事件' } as Record<string, string>)[type] ?? type
+  return ({'quote': '当前价格', regular_close: 'SIP 正常收盘', daily_bar: '历史行情', news: '相关新闻', indicators: '技术指标', valuation: '估值结果', dilutedEps: '每股收益', revenue: '营业收入', netIncome: '净利润', operatingCashFlow: '经营现金流', derived_financial_metric: '财务指标', reported_financial: '财报数据', supplemental_financial: '8-K 补充财务披露', financial_quality_flag: '财务质量警示', company_event: '公司事件' } as Record<string, string>)[type] ?? type
 }
 
 export function statusLabel(status: string) {

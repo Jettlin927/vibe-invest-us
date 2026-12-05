@@ -10,7 +10,7 @@ import ssl
 import threading
 import time
 from hashlib import sha256
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time as market_time, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import List
@@ -358,7 +358,14 @@ class AlpacaQuoteSource(AlpacaSource):
             raise ValueError("invalid_alpaca_trade")
         observed_at = _parse_provider_datetime(trade["t"])
         market_zone = ZoneInfo("America/New_York")
-        quote_day = observed_at.astimezone(market_zone).date()
+        local_trade = observed_at.astimezone(market_zone)
+        quote_day = local_trade.date()
+        conditions = trade.get("c") or []
+        market_session = None
+        if "T" in conditions or "U" in conditions:
+            market_session = "pre_market" if local_trade.time() < market_time(9, 30) else "after_hours"
+        elif "@" in conditions and local_trade.weekday() < 5 and market_time(9, 30) <= local_trade.time() <= market_time(16):
+            market_session = "regular"
         closes = []
         for key in ("dailyBar", "prevDailyBar"):
             bar = data.get(key)
@@ -371,16 +378,47 @@ class AlpacaQuoteSource(AlpacaSource):
         return Quote(
             price=float(trade["p"]), observed_at=observed_at,
             source_reference=f"https://data.alpaca.markets/v2/stocks/{symbol}/snapshot?feed={self.feed}",
-            previous_close=max(closes)[1] if closes else None,
+            previous_close=max(closes)[1] if closes else None, market_session=market_session,
         )
 
 
 class AlpacaHistorySource(AlpacaSource):
+    name = "alpaca-sip"
+
+    @property
+    def feed(self) -> str:
+        return "sip"
+
+    def fetch_regular_close(self, symbol: str, bar: DailyBar) -> Quote:
+        data = self.read("/v2/stocks/auctions", params={
+            "symbols": symbol, "start": bar.date, "end": bar.date, "feed": self.feed,
+        })
+        auctions = data.get("auctions", {}).get(symbol, []) if isinstance(data, dict) else []
+        candidates = [
+            (observed, price) for day in auctions if day.get("d") == bar.date
+            for item in day.get("c", []) if item.get("c") == "M"
+            for price in [_positive_number(item.get("p"))]
+            if price is not None and math.isclose(price, bar.close, rel_tol=0, abs_tol=0.005)
+            for observed in [_parse_provider_datetime(item["t"])]
+        ]
+        if not candidates:
+            raise ValueError("sip_regular_close_unconfirmed")
+        observed_at, price = max(candidates)
+        return Quote(
+            price=price, observed_at=observed_at, market_session="regular_close",
+            source_reference=f"https://data.alpaca.markets/v2/stocks/auctions?symbols={symbol}&start={bar.date}&end={bar.date}&feed=sip",
+        )
+
     def fetch(self, symbol: str) -> List[DailyBar]:
         now = datetime.now(timezone.utc)
         return self.fetch_range(symbol, (now.date() - timedelta(days=365)).isoformat(), now.date().isoformat())
 
     def fetch_range(self, symbol: str, start_date: str, end_date: str) -> List[DailyBar]:
+        market_now = datetime.now(ZoneInfo("America/New_York"))
+        last_completed = market_now.date() - timedelta(days=market_now.time() < market_time(16, 15))
+        end_date = min(end_date, last_completed.isoformat())
+        if end_date < start_date:
+            return []
         params = {
             "timeframe": "1Day", "start": start_date,
             "end": end_date, "limit": 10000, "adjustment": "all",
@@ -395,8 +433,11 @@ class AlpacaHistorySource(AlpacaSource):
             for item in records:
                 if not isinstance(item, dict):
                     raise ValueError("invalid_alpaca_history")
+                day = _parse_provider_datetime(item["t"]).date().isoformat()
+                if not start_date <= day <= end_date:
+                    continue
                 result.append(DailyBar(
-                    date=_parse_provider_datetime(item["t"]).date().isoformat(),
+                    date=day,
                     open=float(item["o"]), high=float(item["h"]), low=float(item["l"]),
                     close=float(item["c"]), volume=float(item["v"]),
                 ))

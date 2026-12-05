@@ -82,3 +82,40 @@ test('已披露的估值敏感性区间按倍数种类核验完整上下界', ()
   assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.85至18.28倍）。', valuations), false)
   assert.equal(supportsNumericClaim('市销率现为8.85倍。', valuations), false)
 })
+
+
+test('补充财务数字只在注明 8-K 或未审计口径的主张中使用', () => {
+  const facts = [
+    { ...market[0]!, id: 'formal', type: 'reported_financial',
+      value: { metric: 'revenue', value: 96_221_000_000, period: 'CY2026Q3', scope: 'quarter' } },
+    { ...market[0]!, id: 'supplement', type: 'supplemental_financial',
+      value: { period: 'FY2027Q3', metrics: [{ metric: 'revenue', value: 115_844_000_000 },
+        { metric: 'eps_diluted', value: 2.7 }] } },
+  ]
+  assert.equal(supportsNumericClaim('8-K 未审计 FY2027Q3 营收 1,158.44 亿美元。', facts), true)
+  assert.equal(supportsNumericClaim('8-K 补充披露 FY2027Q3 摊薄EPS为 2.70 美元。', facts), true)
+  assert.equal(supportsNumericClaim('8‑K FY2027Q3 营收 1,158.44 亿美元。', facts), true)
+  assert.equal(supportsNumericClaim('正式 10-Q 营收 1,158.44 亿美元。', facts), false)
+  assert.equal(supportsNumericClaim('8-K FY2027Q3 营收 962.21 亿美元。', facts), false)
+  assert.equal(supportsNumericClaim('8-K FY2027Q2 营收 1,158.44 亿美元。', facts), false)
+  assert.equal(supportsNumericClaim('8-K 过去四个季度营收 1,158.44 亿美元。', facts), false)
+})
+
+
+test('量比目标只在明确的情景条件中免除观测值绑定', () => {
+  const evidence = [{ ...market[0]!, value: { ...market[0]!.value, volumePrice: { volumeRatio5To20: 0.4391 } } }]
+  const trigger = '若价格站稳151.7美元，且5日/20日量比回升至1以上'
+  assert.equal(supportsNumericClaim(trigger, evidence, true), true)
+  assert.equal(supportsNumericClaim(trigger, evidence), false)
+  assert.equal(supportsNumericClaim('当前5日/20日量比回升至1以上', evidence, true), false)
+  assert.equal(supportsNumericClaim('当前5日/20日量比为0.4391倍', evidence), true)
+})
+
+test('正常收盘与盘后成交按各自的证据核验', () => {
+  const evidence = [
+    { ...market[0]!, type: 'regular_close', value: 138.81, marketSession: 'regular_close' as const },
+    { ...market[0]!, type: 'quote', value: 136.52, marketSession: 'after_hours' as const },
+  ]
+  assert.equal(supportsNumericClaim('12月4日正常收盘138.81美元，盘后成交136.52美元。', evidence), true)
+  assert.equal(supportsNumericClaim('12月4日正常收盘136.52美元，盘后成交138.81美元。', evidence), false)
+})

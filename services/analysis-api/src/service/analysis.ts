@@ -1835,10 +1835,15 @@ function sourceDiagnostics(context: FinancialContext) {
     }]
   })
   const valuationSources = Array.isArray(context.valuation_sources) ? context.valuation_sources : []
-  if (valuationSources.length) capabilities.push({
-    capability: 'valuation', adoptedSource: context.valuation ? valuationSources[0]?.source ?? null : null,
-    acceptedCount: context.valuation ? 1 : 0, sources: valuationSources,
-  })
+  if (valuationSources.length) {
+    const result = context.valuation as { source?: unknown } | null | undefined
+    const adoptedSource = typeof result?.source === 'string' ? result.source
+      : result ? valuationSources.find((source) => source.status === 'ok')?.source ?? null : null
+    capabilities.push({
+      capability: 'valuation', adoptedSource,
+      acceptedCount: result ? 1 : 0, sources: valuationSources,
+    })
+  }
   return capabilities
 }
 
@@ -2047,6 +2052,9 @@ function createInitialRuntimeContext(
   flatMode = false, factAliases: Array<{ alias: string; factId: string; type: string }> = [],
 ): NonNullable<AnalyzeInput['runtimeContext']> {
   const quote = modelContext.facts.find((fact) => fact.type === 'quote')
+  const regularClose = modelContext.facts.find((fact) => fact.type === 'regular_close')
+  const afterHoursTrade = modelContext.facts.filter((fact) => fact.type === 'quote' && fact.marketSession === 'after_hours')
+    .sort((left, right) => right.observedAt.localeCompare(left.observedAt))[0]
   const dailyBars = modelContext.facts.filter((fact) => fact.type === 'daily_bar')
   const unavailable = new Map((modelContext.gaps as Array<Record<string, unknown>>).flatMap((gap) => (
     typeof gap.capability === 'string' ? [[gap.capability, gap.reason ?? 'unavailable'] as const] : []
@@ -2061,7 +2069,12 @@ function createInitialRuntimeContext(
     content: {
       symbol: modelContext.symbol,
       analysisPeriod: '未来一至四周',
-      marketSummary: { currentPrice: typeof quote?.value === 'number' ? quote.value : null },
+      marketSummary: {
+        currentPrice: typeof quote?.value === 'number' ? quote.value : null,
+        ...(quote?.marketSession ? { currentPriceSession: quote.marketSession } : {}),
+        ...(regularClose ? { regularClose: { price: regularClose.value, observedAt: regularClose.observedAt, source: regularClose.source } } : {}),
+        ...(afterHoursTrade ? { afterHoursTrade: { price: afterHoursTrade.value, observedAt: afterHoursTrade.observedAt, source: afterHoursTrade.source } } : {}),
+      },
       recentDailyBars: dailyBars,
       evidenceFacts,
       factAliases,

@@ -4089,3 +4089,31 @@ test('研报优先使用 SEC 事件与新闻商正文，跳过重复的搜索和
   assert.ok(factIds.includes(document.id))
   assert.ok(factIds.includes(event.id))
 })
+
+
+test('估值轨迹沿用实际计算来源，并记录主源错误', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'vibe-valuation-source-trace-'))
+  const app = buildApp({
+    storageKey: join(dir, 'storage'),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({
+      symbol, facts: [fact], gaps: [],
+      valuation: { source: 'deterministic-calculation', current_multiples: { ps: 11 } },
+      valuation_sources: [
+        { source: 'yahoo-timeseries', status: 'failed', error: 'HTTPError:429' },
+        { source: 'sec', status: 'ok' },
+      ],
+    }),
+    model: fakeModel(),
+  })
+  t.after(() => app.close())
+  const created = await app.inject({ method: 'POST', url: '/api/analyses', payload: { symbol: 'NVDA' } })
+  const id = created.json().analysisId
+  await waitForStatus(app, id, 'completed')
+  const { mainAgent } = (await app.inject({ method: 'GET', url: '/api/research/' + id + '/trace' })).json()
+  const valuation = mainAgent.events.find(({ type }: { type: string }) => type === 'financial_context')
+    .capabilities.find(({ capability }: { capability: string }) => capability === 'valuation')
+  assert.equal(valuation.adoptedSource, 'deterministic-calculation')
+  assert.equal(valuation.sources[0].source, 'yahoo-timeseries')
+  assert.equal(valuation.sources[0].status, 'failed')
+})

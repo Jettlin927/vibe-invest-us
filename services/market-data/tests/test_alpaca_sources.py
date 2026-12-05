@@ -4,13 +4,14 @@ import pytest
 
 from app.adapters.sources import AlpacaHistorySource, AlpacaNewsSource, AlpacaQuoteSource
 from app.adapters.config import build_sources, load_source_config
+from app.domain.models import DailyBar
 
 
 def test_highest_success_rate_sources_are_first_by_default():
     config = load_source_config()
 
     assert [source.name for source in build_sources(config, "quote")][:2] == ["tencent", "sina"]
-    assert [source.name for source in build_sources(config, "history")][:2] == ["yahoo", "sina"]
+    assert [source.name for source in build_sources(config, "history")] == ["alpaca-sip"]
     assert [source.name for source in build_sources(config, "news")] == ["alpaca", "yahoo", "google-news"]
 
 
@@ -94,6 +95,7 @@ def test_alpaca_history_follows_page_token_and_normalizes_daily_bars(monkeypatch
 
     assert [bar.date for bar in bars] == ["2026-08-10", "2026-08-11"]
     assert calls[0][1]["adjustment"] == "all"
+    assert calls[0][1]["feed"] == "sip"
     assert calls[0][1]["sort"] == "asc"
     assert calls[1][1]["page_token"] == "page-2"
 
@@ -175,3 +177,30 @@ def test_alpaca_feed_must_be_explicitly_supported(monkeypatch):
 
     with pytest.raises(ValueError, match="ALPACA_DATA_FEED_invalid"):
         AlpacaQuoteSource().fetch("NVDA")
+
+
+def test_iex_after_hours_trade_and_matching_sip_official_close_are_distinct(monkeypatch):
+    def read(_self, path, params=None):
+        if path.endswith("/snapshot"):
+            assert params == {"feed": "iex"}
+            return {"symbol": "NVDA", "latestTrade": {
+                "t": "2026-12-04T21:56:03.713014273Z", "p": 136.52, "c": ["@", "T"],
+            }}
+        assert path == "/v2/stocks/auctions" and params == {
+            "symbols": "NVDA", "start": "2026-12-04", "end": "2026-12-04", "feed": "sip",
+        }
+        return {"auctions": {"NVDA": [{"d": "2026-12-04", "c": [
+            {"c": "M", "p": 138.81, "t": "2026-12-04T21:00:00.636Z", "x": "Q"},
+            {"c": "M", "p": 138.62, "t": "2026-12-04T21:00:01Z", "x": "P"},
+        ]}]}}
+
+    monkeypatch.setenv("ALPACA_DATA_FEED", "iex")
+    monkeypatch.setattr(AlpacaQuoteSource, "read", read)
+    monkeypatch.setattr(AlpacaHistorySource, "read", read)
+    bar = DailyBar(date="2026-12-04", open=140.05, high=141.18, low=136.51, close=138.81, volume=346613232)
+    trade = AlpacaQuoteSource().fetch("NVDA")
+    close = AlpacaHistorySource().fetch_regular_close("NVDA", bar)
+    assert (trade.market_session, trade.price) == ("after_hours", 136.52)
+    assert (close.market_session, close.price) == ("regular_close", 138.81)
+    with pytest.raises(ValueError, match="sip_regular_close_unconfirmed"):
+        AlpacaHistorySource().fetch_regular_close("NVDA", bar.model_copy(update={"close": 140.00}))

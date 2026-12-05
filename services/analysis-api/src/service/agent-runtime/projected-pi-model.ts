@@ -609,8 +609,9 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               ? [{ alias, type: fact.type, value: projectFactIds(fact.value, aliasIndex), date: fact.observedAt }]
               : []
           }).sort((left, right) => {
-            const priority = (alias: string) => 'DTVMENF'.indexOf(alias[0] ?? '')
-            return priority(left.alias) - priority(right.alias)
+            const priority = ({ type, alias }: { type: string; alias: string }) =>
+              type === 'supplemental_financial' ? -1 : 'DTVMENF'.indexOf(alias[0] ?? '')
+            return priority(left) - priority(right)
           })
           const evidence = {
             symbol: input.symbol, horizon: memoInput.horizon, focusPrompt: memoInput.focusPrompt,

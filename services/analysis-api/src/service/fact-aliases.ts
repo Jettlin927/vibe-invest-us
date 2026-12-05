@@ -15,6 +15,7 @@ export type FactAliasIndex = {
 
 const categoryByFactType: Record<string, FactAliasCategory> = {
   quote: 'M',
+  regular_close: 'M',
   daily_bar: 'M',
   market_snapshot: 'M',
   price_window_bar: 'M',

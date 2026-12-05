@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from threading import Barrier
 
 from app.service.context import (
@@ -455,3 +455,13 @@ def test_valuation_receives_adopted_quote_price_and_timestamp():
 
     assert captured == {"symbol": "NVDA", "price": 150, "observed_at": NOW.isoformat()}
     assert context.valuation.model_dump()["current_multiples"] == {"pe": 30}
+
+
+def test_future_quote_is_rejected_before_source_adoption():
+    now = datetime.now(timezone.utc)
+    future = Quote(price=500, observed_at=now + timedelta(minutes=2), source_reference="https://example.com/bad")
+    previous = Quote(price=150, observed_at=now - timedelta(seconds=1), source_reference="https://example.com/good")
+    context = build_financial_context("NVDA", now, [Source("future", future), Source("backup", previous)], [], [], None)
+    assert context.quote.adopted_source == "backup"
+    assert context.quote.sources[0].error == "future_quote_timestamp"
+    assert [f.value for f in context.facts if f.type == "quote"] == [150]

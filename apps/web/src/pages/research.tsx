@@ -16,7 +16,7 @@ import { Banner, Card, Chip, EmptyState, Field, Metrics, Skeleton, TabPanel, Tab
 import { projectChatMessages } from '../lib/chat.js'
 import {
   asRecord, confidenceLabel, directionLabel, factHeadline, factLabel, formatAnalysisDate,
-  formatMaybeMoney, formatMaybeNumber, formatMoney, formatPercent, formatTime, friendlyError, statusLabel,
+  formatMaybeMoney, formatMaybeNumber, formatMoney, formatPercent, formatTime, friendlyError, safeReference, statusLabel,
   trendVerdict,
 } from '../lib/format.js'
 import type { Fact, ResearchPageProps, ResearchRecord, ResearchSummary } from '../types.js'
@@ -157,11 +157,42 @@ function AssistantMarkdown({ text }: { text: string }) {
   >{text}</ReactMarkdown></div>
 }
 
+function SupplementalFinancials({ facts }: { facts: Fact[] }) {
+  const fact = facts.find(({ type }) => type === 'supplemental_financial')
+  if (!fact) return null
+  const disclosure = asRecord(fact.value)
+  const names: Record<string, string> = { revenue: '营业收入', gross_profit: '毛利润', operating_income: '营业利润',
+    net_income: '净利润', eps_diluted: '摊薄每股收益' }
+  const metrics = Array.isArray(disclosure.metrics) ? disclosure.metrics.map(asRecord).flatMap(({ metric, unit, value }) => (
+    typeof metric === 'string' && Object.hasOwn(names, metric) && typeof value === 'number' && Number.isFinite(value)
+      ? [{ label: names[metric]!, value: unit === 'USD/share'
+          ? formatMoney(value) : (value / 100_000_000).toLocaleString('zh-CN', { maximumFractionDigits: 2 }) + ' 亿美元' }]
+      : []
+  )) : []
+  if (!metrics.length) return null
+  const source = safeReference(fact.sourceReference)
+  const notice = typeof disclosure.noticeReference === 'string' ? safeReference(disclosure.noticeReference) : undefined
+  return <section className="memo-section" aria-label="SEC 补充财务披露">
+    <h3>SEC 补充财务披露</h3>
+    <p className="rs-muted">{String(disclosure.period ?? '')} · 截至 {fact.observedAt} · 单季 US GAAP · 未审计</p>
+    <Metrics items={metrics} />
+    {typeof disclosure.formalThrough === 'string' && <p className="rs-muted">正式财务序列及现有 TTM 计算截至 {disclosure.formalThrough}。</p>}
+    <p className="rs-muted">
+      {source && <a href={source} target="_blank" rel="noreferrer">{String(disclosure.filedAt ?? '')} 的 8-K 附件 99.3</a>}
+      {source && notice && ' · '}
+      {notice && <a href={notice} target="_blank" rel="noreferrer">10-Q 延期与内控说明</a>}
+    </p>
+  </section>
+}
+
 function MemoBody({ memo, facts, gaps, onCite, citeNumber }: {
   memo: MemoReportV2; facts: Fact[]; gaps: NonNullable<ResearchRecord['gaps']>
   onCite: (id: string) => void; citeNumber: (id: string) => number
 }) {
   const summary = memo.executiveSummary
+  const regularClose = facts.find(({ type }) => type === 'regular_close')
+  const afterHoursTrade = facts.filter(({ type, marketSession }) => type === 'quote' && marketSession === 'after_hours')
+    .sort((left, right) => right.observedAt.localeCompare(left.observedAt))[0]
   const stale = gaps.find(({ reason }) => reason === 'stale_period')?.details
   const invalid = gaps.filter(({ capability }) => capability === 'report_validation')
   const cite = (evidence: string[]) => evidence.map((id) => <button key={id} className="rs-cite"
@@ -176,11 +207,19 @@ function MemoBody({ memo, facts, gaps, onCite, citeNumber }: {
     <p className="rs-prose v-read">{summary.verdict}</p>
     <Metrics items={[
       { label: '现价', value: price(summary.currentPrice) },
+      ...(typeof regularClose?.value === 'number' ? [{ label: 'SIP 正常收盘', value: price(regularClose.value) }] : []),
+      ...(typeof afterHoursTrade?.value === 'number' ? [{ label: '盘后成交', value: price(afterHoursTrade.value) }] : []),
       { label: '支撑', value: price(summary.supportLevel) },
       { label: '阻力', value: price(summary.resistanceLevel) },
       { label: '估值区间', value: summary.valuationRange ? [summary.valuationRange.low, summary.valuationRange.high].map(price).join(' – ') : '—' },
     ]} />
+    {(regularClose || afterHoursTrade) && <p className="rs-muted">
+      {[regularClose && ('正常收盘 ' + formatTime(regularClose.observedAt) + ' · ' + regularClose.source),
+        afterHoursTrade && ('盘后成交 ' + formatTime(afterHoursTrade.observedAt) + ' · ' + afterHoursTrade.source)]
+        .filter(Boolean).join('　')}
+    </p>}
     {memo.focusPrompt && <p className="rs-muted">关注重点 · {memo.focusPrompt}</p>}
+    <SupplementalFinancials facts={facts} />
     {!!memo.coreThesis.length && <section className="memo-section"><h3>核心论点</h3>
       <div className="rs-prose v-read">{memo.coreThesis.map((item, index) => <p key={index}>{item}</p>)}</div>
     </section>}

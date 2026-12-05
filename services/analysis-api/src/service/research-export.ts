@@ -62,6 +62,8 @@ function sanitize(value: unknown, hidden: Set<string>, field = ''): unknown {
 function projectStructuredValue(value: Record<string, unknown>, hidden: Set<string>) {
   if (isFact(value)) return {
     ...select(value, ['id', 'type', 'observedAt', 'fetchedAt', 'source', 'evidenceLevel']),
+    ...(['regular', 'regular_close', 'pre_market', 'after_hours'].includes(String(value.marketSession))
+      ? { marketSession: value.marketSession } : {}),
     ...optionalValue('sourceReference', publicSourceReference(value.sourceReference)),
     value: publicFactValue(value),
   }
@@ -125,7 +127,7 @@ function redactSensitiveText(value: string) {
 function publicFactValue(fact: Record<string, unknown>) {
   const value = fact.value
   const type = String(fact.type)
-  if (['quote', 'dilutedEps', 'revenue', 'netIncome', 'operatingCashFlow'].includes(type)) {
+  if (['quote', 'regular_close', 'dilutedEps', 'revenue', 'netIncome', 'operatingCashFlow'].includes(type)) {
     return finiteNumber(value)
   }
   if (type === 'tool_error') return value === 'unavailable' ? value : null
@@ -158,6 +160,19 @@ function publicFactValue(fact: Record<string, unknown>) {
   if (type === 'daily_bar' || type === 'price_window_bar') return projectBar(candidate)
   if (type === 'indicators' || type === 'technical_indicator') return projectIndicators(candidate)
   if (type === 'technical_evidence') return projectTechnicalEvidence(candidate)
+  if (type === 'supplemental_financial') return compact({
+    ...select(candidate, ['audited']),
+    classification: boundedText(candidate.classification, 50), form: boundedText(candidate.form, 20),
+    exhibit: boundedText(candidate.exhibit, 16), filingId: boundedText(candidate.filingId, 100),
+    basis: boundedText(candidate.basis, 32), filingStatus: boundedText(candidate.filingStatus, 32),
+    scope: boundedText(candidate.scope, 20), period: boundedText(candidate.period, 50),
+    periodEnd: boundedText(candidate.periodEnd, 50), filedAt: boundedText(candidate.filedAt, 50),
+    formalThrough: boundedText(candidate.formalThrough, 50), noticeReference: publicUrl(candidate.noticeReference),
+    metrics: array(candidate.metrics).slice(0, 20).map((item) => {
+      const metric = record(item)
+      return compact({ metric: boundedText(metric.metric, 64), value: finiteNumber(metric.value), unit: boundedText(metric.unit, 24) })
+    }),
+  })
   if (type === 'reported_financial' || type === 'derived_financial_metric') {
     return compact({
       classification: boundedText(candidate.classification, 50),

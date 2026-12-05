@@ -2992,3 +2992,39 @@ test('旧会话深链接不被稍后返回的会话列表自动选择覆盖', as
   assert.ok(view.getByText('旧来源对话正文'))
   assert.equal(view.queryByText('最近对话正文'), null)
 })
+
+
+test('研究备忘录单独显示未审计的 SEC 补充财务和正式序列日期', async () => {
+  setupDom()
+  window.history.replaceState(null, '', '/research/with-sec-supplement')
+  const sec = 'https://www.sec.gov/Archives/edgar/data/1045810/000104581026000088/supplementalfinancialinfor.htm'
+  globalThis.fetch = async (input) => {
+    const url = String(input)
+    if (url === '/api/settings') return Response.json(settingsResponse())
+    if (url === '/api/portfolio' || url === '/api/portfolio/stored') return Response.json(portfolioResponse([]))
+    if (url === '/api/research') return Response.json({ records: [] })
+    if (url === '/api/research/with-sec-supplement') return Response.json({
+      id: 'with-sec-supplement', symbol: 'NVDA', status: 'partial',
+      report: {
+        schemaVersion: 2, title: '补充披露研究', horizon: '1_4_weeks', focusPrompt: null,
+        marketState: '观察', trend: '中性',
+        executiveSummary: { title: 'NVDA', verdict: '观察正式申报', direction: 'neutral', confidence: 'low',
+          currentPrice: null, supportLevel: null, resistanceLevel: null, valuationRange: null },
+        coreThesis: [], catalysts: [], bullCase: [], bearCase: [],
+        valuationAndTechnicals: { valuationSummary: '', technicalSummary: '', targetPrice: null },
+        scenarios: [], invalidationConditions: [], positionPlaybook: null, criticReview: null,
+        supportingEvidence: [], contraryEvidence: [], limitations: [],
+      },
+      facts: [{ id: 'supplement-99.3', type: 'supplemental_financial', source: 'sec', observedAt: '2026-10-25',
+        sourceReference: sec, value: { period: 'FY2027Q3', filedAt: '2026-11-17', formalThrough: '2026-07-26',
+          metrics: [{ metric: 'revenue', value: 115_844_000_000, unit: 'USD' }] } }],
+    })
+    return Response.json({ snapshots: [], events: [], threads: [] })
+  }
+  const view = render(<App />)
+  const disclosure = within(await view.findByRole('region', { name: 'SEC 补充财务披露' }))
+  await disclosure.findByText(/FY2027Q3.*2026-10-25.*单季 US GAAP.*未审计/)
+  await disclosure.findByText('1,158.44 亿美元')
+  await disclosure.findByText(/正式财务序列及现有 TTM 计算截至 2026-07-26/)
+  assert.equal(disclosure.getByRole('link', { name: /8-K 附件 99.3/ }).getAttribute('href'), sec)
+})
