@@ -15,14 +15,14 @@ from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import List
 from urllib.parse import urlencode, urljoin, urlsplit, urlunsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
 
 from app.domain.models import DailyBar, NewsItem, Quote
-from app.domain.financials import build_financials
-from app.domain.valuation import ValuationInput, calculate_valuation
+from app.domain.financials import build_financials, check_financial_freshness
+from app.domain.valuation import COMPARABLES, ValuationInput, calculate_valuation
 
 
 USER_AGENT = "Mozilla/5.0 vibe-invest-us/0.1"
@@ -37,13 +37,41 @@ def configure_diagnostics(enabled: bool, directory: Path, max_bytes: int, retent
                         retention_seconds=retention_hours * 3600)
 
 
+class SourceCoolingDown(RuntimeError):
+    pass
+
+
+_read_health = {}
+_read_health_lock = threading.Lock()
+
+
 def _read(url: str, params=None, headers=None, timeout=15) -> bytes:
     target = f"{url}?{urlencode(params)}" if params else url
     request = Request(target, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with urlopen(request, timeout=timeout) as response:
-        payload = response.read()
-        if response.headers.get("Content-Encoding", "").lower() == "gzip":
-            payload = gzip.decompress(payload)
+    host = urlsplit(url).hostname
+    with _read_health_lock:
+        failures, retry_at = _read_health.get(host, (0, 0))
+        if retry_at > time.monotonic():
+            raise SourceCoolingDown("source_cooldown")
+        # Allow one probe after the cooldown. Other requests briefly skip this host.
+        if failures >= 2:
+            _read_health[host] = failures, time.monotonic() + timeout
+    try:
+        with urlopen(request, timeout=timeout) as response:
+            payload = response.read()
+            if response.headers.get("Content-Encoding", "").lower() == "gzip":
+                payload = gzip.decompress(payload)
+    except (URLError, OSError, http.client.HTTPException) as error:
+        with _read_health_lock:
+            if not isinstance(error, HTTPError) or error.code in {408, 429} or error.code >= 500:
+                count = _read_health.get(host, (0, 0))[0] + 1
+                _read_health[host] = count, time.monotonic() + min(180, 5 * 2 ** min(count, 6)) if count >= 2 else 0
+            else:
+                _read_health.pop(host, None)
+        raise
+    else:
+        with _read_health_lock:
+            _read_health.pop(host, None)
     _diagnose(target, payload)
     return payload
 
@@ -579,12 +607,21 @@ class SecFundamentalsSource(TimedSource):
             timeout=self.timeout,
         ))
         gaap = facts.get("facts", {}).get("us-gaap", {})
-        return {
-            "company": facts.get("entityName"), "cik": cik,
-            **build_financials(
-                symbol, gaap, f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json",
-            ),
-        }
+        result = build_financials(symbol, gaap, f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")
+        try:
+            recent = _sec_recent(cik, user_agent, min(self.timeout, 3))
+        except (URLError, OSError, SourceCoolingDown, ValueError):
+            recent = {}
+        check_financial_freshness(result, recent)
+        return {"company": facts.get("entityName"), "cik": cik, **result}
+
+
+def _sec_recent(cik, user_agent, timeout):
+    submissions = json.loads(_read(
+        f"https://data.sec.gov/submissions/CIK{cik}.json",
+        headers={"User-Agent": user_agent, "Accept-Encoding": "gzip, deflate"}, timeout=timeout,
+    ))
+    return submissions.get("filings", {}).get("recent", {})
 
 
 class SecFilingSource(TimedSource):
@@ -602,10 +639,7 @@ class SecFilingSource(TimedSource):
         if not company:
             raise ValueError("sec_ticker_not_found")
         cik = str(company["cik_str"]).zfill(10)
-        submissions = json.loads(_read(
-            f"https://data.sec.gov/submissions/CIK{cik}.json", headers=headers, timeout=self.timeout,
-        ))
-        return cik, submissions.get("filings", {}).get("recent", {})
+        return cik, _sec_recent(cik, user_agent, self.timeout)
 
     def fetch(self, symbol: str, filing_id: str):
         cik, recent = self._recent(symbol)
@@ -661,19 +695,6 @@ class SecFilingSource(TimedSource):
             if len(events) >= 20:
                 break
         return events
-
-
-COMPARABLES = {
-    "NVDA": ("semiconductor", ["AMD", "AVGO", "QCOM"]),
-    "AMD": ("semiconductor", ["NVDA", "AVGO", "QCOM"]),
-    "AVGO": ("semiconductor", ["NVDA", "AMD", "QCOM"]),
-    "QCOM": ("semiconductor", ["NVDA", "AMD", "AVGO"]),
-    "SNDK": ("semiconductor", ["MU", "WDC", "STX"]),
-    "CRM": ("saas", ["NOW", "ADBE", "ORCL"]),
-    "NOW": ("saas", ["CRM", "ADBE", "ORCL"]),
-    "ADBE": ("saas", ["CRM", "NOW", "ORCL"]),
-    "ORCL": ("saas", ["CRM", "NOW", "ADBE"]),
-}
 
 
 class YahooValuationSource(TimedSource):

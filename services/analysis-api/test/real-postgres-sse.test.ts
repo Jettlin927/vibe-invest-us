@@ -16,7 +16,12 @@ import {
 } from '@vibe-invest/db'
 
 import { buildApp } from '../src/app.js'
-import { createPiModel, type ModelEvent, type ToolRuntime } from '../src/service/agent-runtime/model.js'
+import { createPiModel as createProductionPiModel, type ModelEvent, type ToolRuntime } from '../src/service/agent-runtime/model.js'
+
+// These cases exercise the legacy runtime and the historical specialist ledger.
+function createPiModel(options?: Parameters<typeof createProductionPiModel>[0]) {
+  return { ...createProductionPiModel(options), supportsMemo: false }
+}
 
 const databaseUrl = process.env.TEST_DATABASE_URL
 const migrationDatabaseUrl = process.env.TEST_MIGRATION_DATABASE_URL
@@ -2162,66 +2167,6 @@ test('主 Agent 校验失败与合法调用在下一轮前按原序封存到真�
   }
 })
 
-test('主 Agent 三次拒绝候选保留 hash 事件且不生成报告版本', {
-  skip: !databaseUrl,
-  concurrency: false,
-}, async () => {
-  const pool = createPool(databaseUrl!)
-  const events = createAgentEventRepository(pool)
-  const badReport = integratedReport({
-    title: '无法追溯的候选', marketState: '未知', trend: '未知', drivers: [],
-    supportingEvidence: [], contraryEvidence: [], scenarios: [], invalidationConditions: [],
-    valuation: null, personalImpact: null, conditionalSuggestion: null, limitations: [],
-    keyJudgments: [{
-      type: 'market', statement: '无法追溯的结论', direction: 'neutral', confidence: 'low',
-      supportingEvidence: ['fact:not-in-research'], contraryEvidence: [],
-      contraryEvidenceStatus: 'not_searched', invalidationConditions: [],
-    }],
-  })
-  const model = createPiModel({ fauxResponses: Array.from({ length: 3 }, (_, index) => (
-    fauxAssistantMessage(
-      fauxToolCall('submit_analysis_report', badReport, { id: `rejected-report-${index + 1}` }),
-      { stopReason: 'toolUse' },
-    )
-  )) })
-  const app = buildApp({
-    productDatabase: { checkSchema: () => checkSchema(pool), close: () => pool.end() },
-    portfolioRepository: createPortfolioRepository(pool),
-    analysisRepository: createAnalysisRepository(pool), agentEventRepository: events,
-    runtimeSettingsRepository: createRuntimeSettingsRepository(pool),
-    toolProjectionRepository: createToolProjectionRepository(pool),
-    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
-    fetchFinancialContext: async (symbol) => ({ symbol, gaps: [], facts: [] }), model,
-  })
-  await app.ready()
-  const created = (await app.inject({
-    method: 'POST', url: '/api/analyses', payload: { symbol: `RJ${crypto.randomUUID().slice(0, 8)}` },
-  })).json() as { analysisId: string; sessionId: string }
-  try {
-    await waitForAnalysisStatus(app, created.analysisId, 'failed')
-    const ledger = await events.list(created.sessionId, 0)
-    const rejections = ledger.filter(({ payload }) => payload.type === 'tool_result'
-      && payload.name === 'submit_analysis_report' && payload.isError === true)
-    assert.equal(rejections.length, 3)
-    const hashes = rejections.map(({ payload }) => String(
-      (payload.result as Record<string, unknown>).candidatePayloadHash,
-    ))
-    assert.ok(hashes.every((hash) => /^[a-f0-9]{64}$/.test(hash)))
-    assert.equal(new Set(hashes).size, 1)
-    assert.match(JSON.stringify(rejections), /reference_integrity/)
-    const replay = await app.inject({
-      method: 'GET', url: `/api/agent-sessions/${created.sessionId}/events`,
-    })
-    assert.match(replay.body, new RegExp(hashes[0]!))
-    const versions = await app.inject({
-      method: 'GET', url: `/api/research/${created.analysisId}/report-versions`,
-    })
-    assert.deepEqual(versions.json(), { items: [] })
-  } finally {
-    await app.close()
-  }
-})
-
 test('主 Agent 跨 Turn 复用与空 call id 在真实 PostgreSQL 各自完整封存且重放幂等', {
   skip: !databaseUrl,
   concurrency: false,
@@ -2807,4 +2752,48 @@ test('真实 PostgreSQL Conversation API 完成自由对话并结束 SSE', {
   } finally {
     await app.close()
   }
+})
+
+test('Memo 校验反复失败后经真实 PostgreSQL、HTTP 与 SSE 保存部分报告', {
+  skip: !databaseUrl, concurrency: false,
+}, async () => {
+  const pool = createPool(databaseUrl!)
+  const ledger = createAgentEventRepository(pool)
+  const symbol = 'M' + crypto.randomUUID().replaceAll('-', '').slice(0, 8).toUpperCase()
+  const draft = { executiveSummary: { title: '受限备忘录', verdict: '证据不足', direction: 'neutral' },
+    coreThesis: ['经营利润率高达 95%。'], supportingEvidence: [] }
+  const model = createProductionPiModel({ fauxResponses: [draft, draft].map((value) =>
+    fauxAssistantMessage(fauxToolCall('submit_analysis_report', value), { stopReason: 'toolUse' })) })
+  const app = buildApp({
+    productDatabase: { checkSchema: () => checkSchema(pool), close: () => pool.end() },
+    portfolioRepository: createPortfolioRepository(pool),
+    analysisRepository: createAnalysisRepository(pool), agentEventRepository: ledger,
+    runtimeSettingsRepository: createRuntimeSettingsRepository(pool),
+    toolProjectionRepository: createToolProjectionRepository(pool),
+    financialDataHealth: async () => ({ service: 'financial-data', status: 'ok' }),
+    fetchFinancialContext: async (symbol) => ({ symbol, gaps: [], facts: [] }),
+    model,
+  })
+  try {
+    const created = await app.inject({ method: 'POST', url: '/api/analyses',
+      payload: { symbol, horizon: '1_3_months', focusPrompt: '  利润质量  ' } })
+    assert.equal(created.statusCode, 202)
+    const { analysisId, sessionId } = created.json()
+    await waitForAnalysisStatus(app, analysisId, 'partial')
+    const response = await app.inject({ method: 'GET', url: '/api/research/' + analysisId })
+    assert.equal(response.statusCode, 200)
+    const research = response.json()
+    assert.equal(research.report.schemaVersion, 2)
+    assert.equal(research.report.horizon, '1_3_months')
+    assert.equal(research.report.focusPrompt, '利润质量')
+    assert.equal(research.specialistAgents.length, 0)
+    assert.deepEqual(research.report.coreThesis, [])
+    assert.ok(research.gaps.some(({ path, reason }: { path: string; reason: string }) =>
+      path === 'coreThesis[0]' && reason === 'unsupported_numeric_claim'))
+    const versions = await ledger.listReportVersions(analysisId)
+    assert.equal(versions.length, 1)
+    assert.equal((versions[0]?.report as { availability?: string }).availability, 'partial')
+    assert.deepEqual((await ledger.list(sessionId, 0)).flatMap(({ payload }) => payload.type === 'research_stage' ? [payload.stage] : []),
+      ['prefetch', 'research', 'critic', 'revision'])
+  } finally { await app.close() }
 })

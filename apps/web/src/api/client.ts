@@ -40,7 +40,7 @@ export const productApi = {
     exportUrl: (recordId: string) => `/api/research/${id(recordId)}/export`,
   },
   analyses: {
-    create: (input: { symbol: string }) => request('/api/analyses', 'POST', input),
+    create: (input: import('@vibe-invest/contracts').CreateAnalysisRequest) => request('/api/analyses', 'POST', input),
     read: (analysisId: string) => request(`/api/analyses/${id(analysisId)}`),
     cancel: (analysisId: string) => request(`/api/analyses/${id(analysisId)}/cancel`, 'POST'),
     resume: (analysisId: string) => request(`/api/analyses/${id(analysisId)}/resume`, 'POST'),

@@ -1,3 +1,4 @@
+import { memoLegacyView, memoSystemPrompt } from './agent-runtime/memo.js'
 import { legacyReport } from '@vibe-invest/domain/report-view'
 import { newsDocumentUrl } from '@vibe-invest/domain/financial-data'
 import { assignFactAliases, factAliasIndexFromEvents, factAliasRows } from './fact-aliases.js'
@@ -7,9 +8,9 @@ import type {
   ToolProjectionRepository,
 } from '@vibe-invest/db'
 import {
-  agentExecutionStatuses, defaultRuntimeSettings, isTerminalAgentExecutionStatus,
+  agentExecutionStatuses, defaultAnalysisHorizon, isAnalysisHorizon, isMemoReportV2, defaultRuntimeSettings, isTerminalAgentExecutionStatus,
   waitReasonForStatus,
-  type AgentExecutionStatus, type RuntimeSettings,
+  type AnalysisHorizon, type AgentExecutionStatus, type RuntimeSettings,
 } from '@vibe-invest/contracts'
 
 import type {
@@ -31,6 +32,7 @@ import { toolRegistry } from './tool-registry.js'
 type Fact = FinancialFact
 type SpecialistDomain = 'news' | 'fundamental_valuation' | 'technical'
 type Model = {
+  supportsMemo?: boolean
   analyze(input: AnalyzeInput): AsyncIterable<ModelEvent>
   analyzeNews?: (input: AnalyzeNewsInput) => AsyncIterable<ModelEvent>
   analyzeFundamental?: (input: AnalyzeFundamentalInput) => AsyncIterable<ModelEvent>
@@ -311,11 +313,12 @@ export function createAnalysisService(options: {
         for (const fact of newFacts) if (!facts.has(fact.id)) facts.set(fact.id, fact)
         for (const gap of sourceGaps) {
           const value = gap as { capability?: string; reason?: string } | null
-          recordGap(value?.capability ?? capability, value?.reason ?? 'unavailable')
+          if (value?.capability && value.reason) gaps.push(gap)
+          else recordGap(capability, 'unavailable')
         }
         for (const source of sources) {
           const status = source as { source?: string; status?: string; error?: string } | null
-          if (status?.status === 'failed') {
+          if (status?.status === 'failed' || status?.status === 'unavailable') {
             gaps.push({
               capability: 'prefetch', sourceCapability: capability,
               source: status.source, reason: status.error ?? 'unavailable',
@@ -340,7 +343,10 @@ export function createAnalysisService(options: {
       signal.throwIfAborted()
       for (const entry of documents) {
         if (entry.status === 'rejected') recordGap('news_document', entry.reason)
-        else for (const fact of entry.value.facts) if (!facts.has(fact.id)) facts.set(fact.id, fact)
+        else {
+          gaps.push(...(entry.value.gaps ?? []))
+          for (const fact of entry.value.facts) if (!facts.has(fact.id)) facts.set(fact.id, fact)
+        }
       }
     }
     const recovered = new Set<string>()
@@ -355,7 +361,9 @@ export function createAnalysisService(options: {
         const value = gap as { capability?: string; reason?: string } | null
         return value?.capability && recovered.has(value.capability)
           ? { ...value, capability: 'prefetch', sourceCapability: value.capability } : gap
-      }), ...gaps],
+      }), ...gaps].filter((gap, index, all) => (
+        all.findIndex((candidate) => JSON.stringify(candidate) === JSON.stringify(gap)) === index
+      )),
     }
   }
 
@@ -363,7 +371,9 @@ export function createAnalysisService(options: {
     await initialized
     return repository.get(analysisId)
   }
-  async function create(symbolInput: string) {
+  async function create(
+    symbolInput: string, horizon: AnalysisHorizon = defaultAnalysisHorizon, focusPrompt: string | null = null,
+  ) {
     await initialized
     const symbol = symbolInput.trim().toUpperCase()
     const analysisId = randomUUID(), now = new Date().toISOString()
@@ -379,7 +389,7 @@ export function createAnalysisService(options: {
       analysisStatus: 'queued',
       operationId: `session:${sessionId}:created`,
       event: {
-        type: 'runtime_context', status: 'planning', executionId, generation: 1,
+        type: 'runtime_context', status: 'planning', executionId, generation: 1, horizon, focusPrompt,
         waitReason: { kind: 'database', target: '首次研究初始化', startedAt: now }, at: now,
       },
       createdAt: now,
@@ -463,7 +473,8 @@ export function createAnalysisService(options: {
   ) {
     const controller = new AbortController()
     controllers.set(analysisId, controller)
-    const flatMode = runtimeSettings.agentModeFlat === 1
+    const useMemo = options.model.supportsMemo === true
+    const flatMode = useMemo || runtimeSettings.agentModeFlat === 1
     const job = await get(analysisId)
     if (!job || job.status !== 'running') { controllers.delete(analysisId); return }
     const wallDeadline = AbortSignal.timeout(Math.max(1, Math.ceil(remainingWallMs)))
@@ -504,6 +515,18 @@ export function createAnalysisService(options: {
     try {
       const currentLifecycle = await options.eventRepository.primaryLifecycle(analysisId)
       aliasIndex = factAliasIndexFromEvents(currentLifecycle?.events ?? [])
+      const initial = currentLifecycle?.events.find((event) => {
+        const payload = event as Record<string, unknown>
+        return payload.type === 'runtime_context' && isAnalysisHorizon(payload.horizon)
+      }) as Record<string, unknown> | undefined
+      const stored = job.snapshot as { horizon?: unknown; focusPrompt?: unknown } | undefined
+      const selectedHorizon = initial?.horizon ?? stored?.horizon
+      const horizon = isAnalysisHorizon(selectedHorizon) ? selectedHorizon : defaultAnalysisHorizon
+      const focus = initial?.focusPrompt ?? stored?.focusPrompt
+      const focusPrompt = typeof focus === 'string' ? focus : null
+      if (useMemo) await appendEvent(sessionId, executionId, operationId('prefetch'), {
+        type: 'research_stage', stage: 'prefetch',
+      })
       const resumeEvent = currentLifecycle?.events.findLast((event) => {
         const payload = event as Record<string, unknown>
         return payload.type === 'runtime_resume' && payload.executionId === executionId
@@ -612,7 +635,7 @@ export function createAnalysisService(options: {
         ...(context.gaps ?? []),
         ...(portfolioPriceGap ? [{ capability: 'portfolio_prices', reason: 'source_unavailable' }] : []),
       ]
-      const snapshot = { ...context, gaps, portfolioContext, createdAt: new Date().toISOString() }
+      const snapshot = { ...context, gaps, portfolioContext, horizon, focusPrompt, createdAt: new Date().toISOString() }
       terminalSnapshotBase = snapshot
       adoptedFacts = snapshot.facts
       if (!followUpEvent) await appendEvent(sessionId, executionId, operationId('financial-context'), {
@@ -628,6 +651,14 @@ export function createAnalysisService(options: {
       const runtimeContext = createInitialRuntimeContext(
         modelContext, portfolioContext, flatMode, factAliasRows(modelContext.facts, aliasIndex),
       )
+      if (useMemo) Object.assign(runtimeContext.content, {
+        horizon, focusPrompt, contextScope: modelContext.contextScope,
+        analysisPeriod: {
+          '1_4_weeks': '一至四周，侧重事件催化、趋势和支撑阻力',
+          '1_3_months': '一至三个月，侧重季度财报、预期差与估值变化',
+          '6_12_months': '六至十二个月，侧重竞争壁垒、增长质量和长期风险回报',
+        }[horizon],
+      })
       const previousExecutionId = typeof resumeEvent?.previousExecutionId === 'string'
         ? resumeEvent.previousExecutionId : undefined
       const sourceExecutionIds = Array.isArray(resumeEvent?.sourceExecutionIds)
@@ -1078,7 +1109,8 @@ export function createAnalysisService(options: {
         executionId,
         runtimeSettings,
         symbol: job.symbol,
-        systemPrompt: flatMode ? ANALYSIS_SYSTEM_PROMPT_FLAT : ANALYSIS_SYSTEM_PROMPT,
+        systemPrompt: useMemo ? memoSystemPrompt : flatMode ? ANALYSIS_SYSTEM_PROMPT_FLAT : ANALYSIS_SYSTEM_PROMPT,
+        ...(useMemo ? { memo: { horizon, focusPrompt, hasPosition: Boolean((portfolioContext as { position?: unknown }).position) } } : {}),
         agentMode: flatMode ? 'flat' : undefined,
         runtimeContext: followUpEvent ? undefined : runtimeContext,
         runtimeResume,
@@ -1117,7 +1149,9 @@ export function createAnalysisService(options: {
       })) {
         resumeProcessing()
         assertPolicy()
-        if (event.type === 'lifecycle') {
+        if (event.type === 'research_stage') {
+          await appendEvent(sessionId, executionId, event.operationId, { type: event.type, stage: event.stage })
+        } else if (event.type === 'lifecycle') {
           await setStatus(sessionId, executionId, event.operationId, event.status, {
             terminal: event.status === 'budget_exhausted' ? false : undefined,
           }, event.waitTarget)
@@ -1165,14 +1199,17 @@ export function createAnalysisService(options: {
             personalImpact: null,
             conditionalSuggestion: null,
           }
-          const report = enforceDataGaps(personalized, gaps)
+          const report = enforceDataGaps(personalized, [
+            ...gaps, ...(Array.isArray(event.reportVersion?.report.gaps) ? event.reportVersion.report.gaps : []),
+          ])
           const reportStatus = report.limitations.length ? 'partial' : 'completed'
           const finalizedSnapshot = terminalSnapshot()
           const reportVersion = event.reportVersion
             ? finalReportVersion(
                 executionId, event.reportVersion, report, reportStatus, gaps, finalizedSnapshot,
               ) : undefined
-          await setStatus(sessionId, executionId, operationId('status-completed'), 'completed', {
+          await setStatus(sessionId, executionId, operationId('status-completed'),
+            isMemoReportV2(report) ? reportStatus : 'completed', {
             report, snapshot: finalizedSnapshot, ...(reportVersion ? { reportVersion } : {}),
           })
           return
@@ -1509,7 +1546,9 @@ export function createAnalysisService(options: {
     if (reportVersionId !== undefined && !selectedReportVersion) return null
     const frozenSnapshot = selectedReportVersion?.snapshot as { facts?: Fact[] } | undefined
     const selectedReport = selectedReportVersion
-      ? legacyReport(selectedReportVersion.report as Record<string, unknown>) : undefined
+      ? isMemoReportV2(selectedReportVersion.report) ? memoLegacyView(selectedReportVersion.report)
+        : legacyReport(selectedReportVersion.report as Record<string, unknown>)
+      : undefined
     if (selectedReport && !Array.isArray(frozenSnapshot?.facts)) {
       selectedReport.limitations.push('此报告版本缺少冻结事实，无法还原当时依据。')
     }
@@ -1553,13 +1592,16 @@ export function createAnalysisService(options: {
     )
     return {
       ...visibleRecord, messages,
+      gaps: ((selectedReportVersion ?? reportVersions.filter(({ kind, sessionId }) => (
+        kind === 'integrated' && sessionId === primary?.id
+      )).at(-1))?.report as { gaps?: unknown[] } | undefined)?.gaps ?? [],
       ...(selectedReportVersion ? {
         report: selectedReport, reportCreatedAt: selectedReportVersion.createdAt,
         facts: Array.isArray(frozenSnapshot?.facts) ? frozenSnapshot.facts : [],
         selectedReportVersion: { id: selectedReportVersion.id, version: selectedReportVersion.version, createdAt: selectedReportVersion.createdAt },
       } : {}),
       ...(primary ? { mainAgent: { id: primary.id, status: primary.status } } : {}),
-      specialistAgents: projectedSpecialists,
+      specialistAgents: isMemoReportV2(selectedReport ?? visibleRecord.report) ? specialistAgents : projectedSpecialists,
       reportVersions: reportVersions.filter(({ sessionId, kind }) => (
         sessionId === primary?.id && kind === 'integrated'
       )).map(({ id, version, createdAt, report }) => ({
@@ -1728,7 +1770,8 @@ const ANALYSIS_PROMPT_SHARED_CLAUSES = `不得编造行情、新闻、财报、�
 模型上下文中的日线是冻结快照的裁剪样本，不得据此声称数据源只有这些交易日；以 contextScope 中的数量说明裁剪范围。
 数据不足时明确写入 limitations；缺行情不得判断走势，缺财报或估值输入不得给目标价，缺新闻不得推断新闻驱动。
 追问同时提供 reportPositionContext 和 currentPositionSummary 时，必须区分报告时的历史判断与当前持仓影响。
-操作建议只能是带前提的方向建议，不给具体股数或无条件买卖指令。`
+操作建议只能是带前提的方向建议，不给具体股数或无条件买卖指令。
+报告正文一律使用自然投研语言：禁止出现 deterministic_technical、evidenceLevel、fact.id、title_only、runtime_context、tool_not_available 等内部术语、字段名或机器错误码；证据只填编号，不在正文解释这些编号。`
 
 const ANALYSIS_SYSTEM_PROMPT = `你是个人美股研究助手，分析周期为未来一至四周。
 你可以自主规划分析路径。建议先确认本次冻结的金融上下文；按需调用 fetch_financial_context。需要深入解释正式财务事实、消息面或多周期技术结构时，必须分别通过 run_fundamental_analysis、run_news_analysis、run_technical_analysis 明确决定是否启动独立专项 Agent。专项 Agent 只接收本领域受控工具，主 Agent 最终必须调用 submit_analysis_report 提交报告。
@@ -1787,9 +1830,15 @@ function enforceDataGaps(report: AnalysisReport, gaps: unknown[]) {
     add('当前行情或历史行情缺失，无法生成走势判断')
     result = { ...result, marketState: '关键行情数据缺失', trend: '无法生成走势判断' }
   }
-  if (capabilities.has('fundamentals') || capabilities.has('valuation')) {
+  if (gaps.some((gap) => {
+    const value = gap as { capability?: string; reason?: string; details?: unknown } | null
+    return value && ['fundamentals', 'valuation'].includes(value.capability ?? '') && !value.details
+  })) {
     add('财报或估值输入缺失，未生成目标价')
     result = { ...result, valuation: null }
+  }
+  if (gaps.some((gap) => (gap as { reason?: unknown } | null)?.reason === 'stale_period')) {
+    add('标准化财务数据尚未覆盖公司已披露的新报告期。')
   }
   if (capabilities.has('news')) add('近期新闻不可用，无法判断新闻驱动')
   if (capabilities.has('portfolio_prices')) add('组合内部分持仓缺少当前价格，无法计算准确仓位占比和集中度')
@@ -1859,7 +1908,13 @@ function createModelContext(snapshot: FinancialContext & Record<string, unknown>
     && fact.type !== 'news'
     && (!isFinancialFact(fact) || financialFactIds.has(fact.id))
   ))
-  const sampledHistory = [...dailyBars.slice(-20)]
+  const technical = relevantFacts.find(({ type }) => type === 'technical_evidence')
+  const window = technical?.value as { actualStart?: string; actualEnd?: string; totalBarCount?: number } | undefined
+  const sourceBars = dailyBars.filter(({ sourceReference, observedAt }) => !technical || (
+    sourceReference === technical.sourceReference && (!window?.actualStart || observedAt >= window.actualStart)
+    && (!window?.actualEnd || observedAt <= window.actualEnd)
+  ))
+  const sampledHistory = sourceBars.sort((a, b) => a.observedAt.localeCompare(b.observedAt)).slice(-20)
   return {
     symbol: snapshot.symbol,
     facts: [...relevantFacts, ...news, ...sampledHistory],
@@ -1871,7 +1926,14 @@ function createModelContext(snapshot: FinancialContext & Record<string, unknown>
     contextScope: {
       snapshotDailyBarCount: dailyBars.length,
       providedDailyBarCount: sampledHistory.length,
-      note: '日线仅为冻结快照的上下文裁剪样本，不代表数据源总历史长度。',
+      providedStart: sampledHistory[0]?.observedAt ?? null,
+      providedEnd: sampledHistory.at(-1)?.observedAt ?? null,
+      technicalWindow: window ? {
+        actualStart: window.actualStart, actualEnd: window.actualEnd, totalBarCount: window.totalBarCount,
+      } : null,
+      note: window
+        ? '展示的是技术证据同来源的末段日线。长期极值或最大回撤可在所示日线窗口外，不得将其与样本高低点拼接。'
+        : '日线仅为冻结快照的上下文裁剪样本，不代表数据源总历史长度。',
     },
     createdAt: snapshot.createdAt,
   }

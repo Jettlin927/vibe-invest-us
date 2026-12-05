@@ -33,7 +33,7 @@ class NewsItem(BaseModel):
 
 class SourceStatus(BaseModel):
     source: str
-    status: Literal["ok", "failed", "empty"]
+    status: Literal["ok", "failed", "empty", "unavailable"]
     error: Optional[str] = None
     item_count: Optional[int] = None
 
@@ -55,6 +55,8 @@ class CapabilityResult(BaseModel):
 class DataGap(BaseModel):
     capability: str
     reason: str
+    category: Optional[Literal["source_unavailable", "capability_missing", "method_not_applicable", "stale"]] = None
+    details: Optional[dict[str, Any]] = None
 
 
 class Macd(BaseModel):
@@ -88,6 +90,7 @@ class FactQueryResult(BaseModel):
     facts: List[AtomicFact]
     sources: List[SourceStatus] = []
     eligibility: Optional[Any] = None
+    gaps: List[DataGap] = []
 
 
 class FinancialOverviewResult(FactQueryResult):
@@ -145,6 +148,14 @@ class TechnicalEvidenceResult(FactQueryResult):
     conflicts: List[str]
 
 
+class TechnicalEvidenceGap(FactQueryResult):
+    symbol: str
+    status: Literal["unavailable"] = "unavailable"
+    actualStart: Optional[str] = None
+    actualEnd: Optional[str] = None
+    totalBarCount: int
+
+
 class PriceWindowResult(PaginatedFactResult):
     symbol: str
     actualStart: str
@@ -179,6 +190,9 @@ class ValuationExcludedComparable(BaseModel):
 
 class ValuationEvidenceResult(BaseModel):
     symbol: str
+    industry: Optional[str] = None
+    inputs: dict[str, Optional[float]] = {}
+    sensitivityRanges: dict[str, List[float]] = {}
     authorizedComparables: List[str]
     comparables: List[ValuationComparable]
     excludedComparables: List[ValuationExcludedComparable] = []

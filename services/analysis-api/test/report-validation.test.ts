@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { validateReportCandidate } from '@vibe-invest/domain/report-validation'
+import {
+  salvageReport, softRepairReport, validateReportCandidate,
+} from '@vibe-invest/domain/report-validation'
 
 const integratedSpecialistFields = { specialistStatuses: [], specialistReferences: [] }
 
@@ -166,20 +168,13 @@ test('综合报告稳定 Schema 要求专项状态引用并拒绝未知领域枚
   ])
 })
 
-test('综合报告缺少固定专项状态与引用字段时在 Schema 层拒绝', () => {
+test('综合报告不再要求模型手抄专项状态与引用字段', () => {
   const result = validateReportCandidate({
     kind: 'integrated', availability: 'partial', status: 'partial', gaps: [], limitations: [],
     keyJudgments: [],
   }, { role: 'main', knownFacts: [] })
 
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.deepEqual(result.errors, [
-    { path: '/specialistStatuses', rule: 'required',
-      message: '缺少专项状态列表', allowedEvidenceTypes: [] },
-    { path: '/specialistReferences', rule: 'required',
-      message: '缺少专项报告引用列表', allowedEvidenceTypes: [] },
-  ])
+  assert.equal(result.ok, true)
 })
 
 test('引用不属于当前研究的事实时在引用完整性层返回字段路径', () => {
@@ -272,7 +267,7 @@ test('专项报告拒绝个人行动建议和跨领域裁决', () => {
   ])
 })
 
-test('结构化方向与自然语言高风险冲突时拒绝报告', () => {
+test('结构化方向与自然语言表述不再做关键词冲突拦截', () => {
   const result = validateReportCandidate({
     ...integratedSpecialistFields,
     kind: 'integrated', availability: 'available', status: 'completed', gaps: [], limitations: [],
@@ -284,12 +279,7 @@ test('结构化方向与自然语言高风险冲突时拒绝报告', () => {
     }], specialistStatuses: [],
   }, { role: 'main', knownFacts: [{ id: 'fact:qualified', type: 'market', evidenceLevel: 'verified_market' }] })
 
-  assert.equal(result.ok, false)
-  if (result.ok) return
-  assert.deepEqual(result.errors, [{
-    path: '/keyJudgments/0/direction', rule: 'semantic_direction_conflict',
-    message: '结构化方向 bullish 与判断文本的看跌语义冲突', allowedEvidenceTypes: [],
-  }])
+  assert.equal(result.ok, true)
 })
 
 test('专项 Runtime 拒绝候选伪装为综合报告', () => {
@@ -649,4 +639,31 @@ test('只有倍数区间或与宿主事实不一致时不能生成目标价', ()
   assert.equal(result.ok, false)
   if (result.ok) return
   assert.equal(result.errors[0]?.rule, 'conditional_field_qualification')
+})
+
+test('软修复剔除无法核验的引用并把报告降级为 partial', () => {
+  const known = { id: 'fact:qualified', type: 'market', evidenceLevel: 'verified_market' }
+  const { report, droppedEvidence } = softRepairReport({
+    kind: 'integrated', availability: 'available', status: 'completed', gaps: [], limitations: [],
+    supportingEvidence: ['fact:qualified', 'fact:missing'],
+    keyJudgments: [{
+      type: 'market', statement: '短期偏强', direction: 'bullish', confidence: 'high',
+      supportingEvidence: ['fact:missing'], contraryEvidence: [], contraryEvidenceStatus: 'none_found',
+      invalidationConditions: ['跌破均线'], affectedByMissingDomains: [],
+    }],
+  }, { role: 'main', knownFacts: [known] })
+
+  assert.deepEqual(droppedEvidence, ['fact:missing', 'fact:missing'])
+  assert.deepEqual(report.supportingEvidence, ['fact:qualified'])
+  assert.equal(report.status, 'partial')
+  assert.match((report.limitations as string[]).join(' '), /fact:missing/)
+})
+
+test('兜底补齐信封与数组字段后可落库，不整单报废', () => {
+  const salvaged = salvageReport({ title: '只有标题的报告' }, { role: 'main', knownFacts: [] })
+  const result = validateReportCandidate(salvaged, { role: 'main', knownFacts: [] })
+  assert.equal(result.ok, true)
+  assert.equal(salvaged.status, 'partial')
+  assert.deepEqual(salvaged.keyJudgments, [])
+  assert.match((salvaged.limitations as string[]).join(' '), /partial/)
 })

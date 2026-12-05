@@ -255,3 +255,20 @@
   .an-history-meta { grid-column: 2; grid-row: 2; grid-auto-flow: column; justify-content: start; align-items: center; gap: var(--v-s2); }
   .an-history-arrow { grid-column: 3; grid-row: 1 / span 2; align-self: center; }
 }
+
+.memo-start form { display: grid; gap: 1rem; }
+.memo-start .an-recent { margin: 0; }
+.memo-horizons { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: .35rem; }
+.memo-horizons legend { margin-bottom: .5rem; }
+.memo-horizons label { position: relative; cursor: pointer; }
+.memo-horizons input { position: absolute; opacity: 0; }
+.memo-horizons span { display: block; padding: .45rem .75rem; border: 1px solid currentColor; border-radius: .4rem; }
+.memo-horizons input:checked + span { background: var(--v-accent, #23594b); color: white; }
+.memo-horizons input:focus-visible + span { outline: 2px solid currentColor; outline-offset: 2px; }
+.memo-focus { display: grid; gap: .4rem; max-width: 36rem; }
+.memo-focus input { font: inherit; color: inherit; padding: .55rem .7rem; border: 1px solid currentColor; border-radius: .4rem; background: transparent; }
+.memo-dependencies { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.memo-progress { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .65rem; list-style: none; padding: 0; }
+.memo-progress li { border-top: 3px solid currentColor; padding-top: .55rem; text-align: center; }
+.memo-progress li[data-state="waiting"] { opacity: .48; }
+.memo-progress li[data-state="active"] { font-weight: 700; color: var(--v-accent, #23594b); }

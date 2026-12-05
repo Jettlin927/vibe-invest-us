@@ -1,9 +1,9 @@
 from datetime import date
-from typing import Literal, List, Optional
+from typing import Literal, List, Optional, Union
 from fastapi import FastAPI
 from pydantic import BaseModel
 from app.service import financial_data
-from app.domain.models import AtomicFact, FactQueryResult, FilingDocumentResult, FinancialContext, FinancialOverviewResult, NewsDocumentResult, PaginatedFactResult, PriceWindowResult, QuoteBatch, QuoteSnapshot, SourceStatus, TechnicalEvidenceResult, ValuationEvidenceResult
+from app.domain.models import AtomicFact, FactQueryResult, FilingDocumentResult, FinancialContext, FinancialOverviewResult, NewsDocumentResult, PaginatedFactResult, PriceWindowResult, QuoteBatch, QuoteSnapshot, SourceStatus, TechnicalEvidenceGap, TechnicalEvidenceResult, ValuationEvidenceResult
 
 app = FastAPI(title="vibe-invest Financial Data")
 
@@ -72,10 +72,10 @@ def technical_indicators(
 ) -> FactQueryResult:
     return financial_data.technical_indicators(symbol, start_date, end_date)
 
-@app.post("/v1/technical-evidence", operation_id="getTechnicalEvidence", response_model=TechnicalEvidenceResult)
+@app.post("/v1/technical-evidence", operation_id="getTechnicalEvidence", response_model=Union[TechnicalEvidenceResult, TechnicalEvidenceGap])
 def technical_evidence(
     symbol: str, start_date: Optional[date] = None, end_date: Optional[date] = None,
-) -> TechnicalEvidenceResult:
+) -> Union[TechnicalEvidenceResult, TechnicalEvidenceGap]:
     return financial_data.technical_evidence(symbol, start_date, end_date)
 
 @app.post("/v1/price-window", operation_id="getPriceWindow", response_model=PriceWindowResult)

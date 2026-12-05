@@ -1401,28 +1401,6 @@ test('宽松报告允许证据和情景数组为空', async () => {
   assert.ok(events.some((event) => event.type === 'completed'))
 })
 
-test('报告工具稳定外壳缺失返回机器错误并只允许两轮修复', async () => {
-  const model = createPiModel({ fauxResponses: [
-    fauxAssistantMessage(fauxToolCall('fetch_financial_context', {}), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', {}), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', {}), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', {}), { stopReason: 'toolUse' }),
-  ] })
-  const events: Array<{ type: string; entry?: Record<string, unknown> }> = []
-  await assert.rejects(async () => { for await (const event of model.analyze({
-    runtimeSettings: runtimeSettings(),
-    symbol: 'NVDA', systemPrompt: 'system', userPrompt: 'user', knownFacts: facts,
-    fetchFinancialContext: async (symbol) => ({ facts, symbol }),
-  })) events.push(event as (typeof events)[number]) }, /report_validation_repair_exhausted/)
-  const results = events.filter((event) => event.type === 'trace'
-    && event.entry?.type === 'tool_result'
-    && event.entry.name === 'submit_analysis_report').map((event) => event.entry!.result)
-  assert.equal(results.length, 3)
-  assert.match(JSON.stringify(results), /"path":"\/kind"/)
-  assert.match(JSON.stringify(results), /"rule":"required"/)
-  assert.match(JSON.stringify(results), /candidatePayloadHash/)
-})
-
 function successResponses(report = validReport) {
   return [
     fauxAssistantMessage(fauxToolCall('fetch_financial_context', { symbol: 'NVDA' }), { stopReason: 'toolUse' }),
@@ -1640,12 +1618,11 @@ test('完整工具结果保留在审计事件而模型只收到 Registry 声明�
   assert.match(JSON.stringify(retained), /privateDiagnostic|只允许保留在 PostgreSQL 审计视图/)
 })
 
-test('Pi Model 拒绝不存在的报告依据并允许模型修正后重交', async () => {
+test('不存在的报告依据被自动剔除并以 partial 落库而不是打回重交', async () => {
   const badReport = { ...validReport, supportingEvidence: ['fact:not-found'] }
   const model = createPiModel({ fauxResponses: [
     fauxAssistantMessage(fauxToolCall('fetch_financial_context', { symbol: 'NVDA' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage(fauxToolCall('submit_analysis_report', badReport), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', validReport), { stopReason: 'toolUse' }),
   ] })
   const events = []
   for await (const event of model.analyze({
@@ -1653,10 +1630,18 @@ test('Pi Model 拒绝不存在的报告依据并允许模型修正后重交', as
     symbol: 'NVDA', systemPrompt: 'private prompt', userPrompt: 'private holding',
     knownFacts: facts, fetchFinancialContext: async () => ({ facts }),
   })) events.push(event)
-  assert.ok(events.some((event) => event.type === 'trace' && event.entry.type === 'tool_result'
-    && event.entry.name === 'submit_analysis_report' && event.entry.isError))
-  assert.ok(events.some((event) => event.type === 'completed'))
+  const toolResult = events.find((event) => event.type === 'trace'
+    && event.entry.type === 'tool_result' && event.entry.name === 'submit_analysis_report')
+  assert.ok(toolResult && toolResult.type === 'trace' && toolResult.entry.type === 'tool_result')
+  assert.equal(toolResult.entry.isError, false)
+  const completed = events.find((event) => event.type === 'completed')
+  assert.ok(completed)
+  const report = completed.reportVersion?.report as Record<string, unknown>
+  assert.deepEqual(report.supportingEvidence, [])
+  assert.equal(report.status, 'partial')
+  assert.ok((report.limitations as string[]).some((entry) => entry.includes('fact:not-found')))
 })
+
 
 test('目标价资格失败时明确要求模型删除整个条件字段', async () => {
   const invalidTargetPriceReport = {
@@ -1688,54 +1673,36 @@ test('目标价资格失败时明确要求模型删除整个条件字段', async
   assert.match(validationResult, /删除整个 targetPrice 字段/)
 })
 
-test('报告校验失败返回机器可读错误且最多允许两轮收口修复', async () => {
-  const badReport = {
+test('内容级校验失败只打回一轮，修正后正常落库', async () => {
+  const structural = {
     ...validReport,
-    keyJudgments: [{
-      ...validReport.keyJudgments[0],
-      statement: '无法追溯的结论', supportingEvidence: ['fact:not-found'],
-    }],
+    keyJudgments: [{ ...validReport.keyJudgments[0], direction: 'sideways' }],
   }
   const validationResults: string[] = []
-  const events: Array<{ type: string; entry?: Record<string, unknown> }> = []
   const model = createPiModel({ fauxResponses: [
     fauxAssistantMessage(fauxToolCall('fetch_financial_context', { symbol: 'NVDA' }), { stopReason: 'toolUse' }),
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', badReport), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('submit_analysis_report', structural), { stopReason: 'toolUse' }),
     (context) => {
-      validationResults.push(JSON.stringify(context.messages.filter(({ role }) => role === 'toolResult').at(-1)))
-      return fauxAssistantMessage(fauxToolCall('submit_analysis_report', badReport), { stopReason: 'toolUse' })
-    },
-    (context) => {
-      validationResults.push(JSON.stringify(context.messages.filter(({ role }) => role === 'toolResult').at(-1)))
-      return fauxAssistantMessage(fauxToolCall('submit_analysis_report', badReport), { stopReason: 'toolUse' })
+      validationResults.push(JSON.stringify(
+        context.messages.filter(({ role }) => role === 'toolResult').at(-1),
+      ))
+      return fauxAssistantMessage(fauxToolCall('submit_analysis_report', validReport), { stopReason: 'toolUse' })
     },
   ] })
-
-  await assert.rejects(async () => {
-    for await (const _event of model.analyze({
-      runtimeSettings: runtimeSettings({ mainAgentToolRounds: 20 }),
-      symbol: 'NVDA', systemPrompt: 'system', userPrompt: 'user', knownFacts: facts,
-      fetchFinancialContext: async () => ({ facts }),
-    })) events.push(_event as (typeof events)[number])
-  }, /report_validation_repair_exhausted/)
-  assert.equal(validationResults.length, 2)
-  for (const result of validationResults) {
-    assert.match(result, /reference_integrity/)
-    assert.match(result, /\/keyJudgments\/0\/supportingEvidence\/0/)
-    assert.match(result, /allowedEvidenceTypes/)
-    assert.match(result, /"mustChangeCandidate":true/)
-    assert.match(result, /"repairInstructions"/)
-    assert.match(result, /remove_or_replace_reference/)
-  }
-  const rejectionHashes = events.flatMap((event) => event.type === 'trace'
-    && event.entry?.type === 'tool_result'
-    && event.entry.name === 'submit_analysis_report'
-    ? [String((event.entry.result as Record<string, unknown>).candidatePayloadHash ?? '')]
-    : [])
-  assert.equal(rejectionHashes.length, 3)
-  assert.ok(rejectionHashes.every((hash) => /^[a-f0-9]{64}$/.test(hash)))
-  assert.equal(new Set(rejectionHashes).size, 1)
+  const events = []
+  for await (const event of model.analyze({
+    runtimeSettings: runtimeSettings({ mainAgentToolRounds: 20 }),
+    symbol: 'NVDA', systemPrompt: 'system', userPrompt: 'user', knownFacts: facts,
+    fetchFinancialContext: async () => ({ facts }),
+  })) events.push(event)
+  assert.equal(validationResults.length, 1)
+  assert.match(validationResults[0]!, /report_validation_failed/)
+  assert.match(validationResults[0]!, /direction/)
+  const completed = events.find((event) => event.type === 'completed')
+  assert.ok(completed)
+  assert.equal((completed.reportVersion?.report as Record<string, unknown>).status, 'completed')
 })
+
 
 test('Pi Model 在关键判断依据不存在时不接受报告', async () => {
   const badReport = {
@@ -3299,4 +3266,68 @@ test('扁平模式拒绝其他标的价格窗口并保留符号约束', async ()
   const result = events.find((event) => event.type === 'trace' && event.entry.type === 'tool_result'
     && event.entry.name === 'get_price_window')
   assert.match(JSON.stringify(result), /tool_symbol_not_allowed/)
+})
+
+test('买方 Memo 使用同一模型独立审稿并保存短编号回填后的定稿', async () => {
+  const draft = {
+    executiveSummary: { title: 'NVDA 研究', verdict: '趋势仍待确认', direction: 'neutral', confidence: 'medium' },
+    coreThesis: ['财报后再观察价格是否企稳。'], supportingEvidence: ['M1'],
+  }
+  const review = {
+    overallVerdict: 'revise', summary: '仍需验证财报后承接',
+    findings: [{ id: 'C1', severity: 'high', category: 'timing_risk', challenge: '成交量未确认',
+      evidence: ['M1'], suggestedRevision: '等待确认' }],
+  }
+  const revised = { ...draft, criticReview: { exchanges: [{ id: 'C1', disposition: 'accepted', response: '等待成交量确认。' }] } }
+  const model = createPiModel({ fauxResponses: [
+    (context) => {
+      assert.equal(context.tools?.some(({ name }) => name.startsWith('run_')), false)
+      return fauxAssistantMessage(fauxToolCall('submit_analysis_report', draft), { stopReason: 'toolUse' })
+    },
+    (context) => {
+      assert.equal(context.tools?.length, 0)
+      assert.match(JSON.stringify(context.messages), /财报/)
+      return fauxAssistantMessage(fauxText(JSON.stringify(review)))
+    },
+    fauxAssistantMessage(fauxToolCall('submit_analysis_report', revised), { stopReason: 'toolUse' }),
+  ] })
+  const events = []
+  for await (const event of model.analyze({
+    executionId: 'memo-validation', runtimeSettings: runtimeSettings(), symbol: 'NVDA',
+    systemPrompt: '研究主笔', agentMode: 'flat',
+    memo: { horizon: '1_3_months', focusPrompt: '财报', hasPosition: false },
+    knownFacts: facts, factAliases: { M1: facts[0]!.id },
+    fetchFinancialContext: async () => ({ facts }),
+  })) events.push(event)
+  assert.deepEqual(events.flatMap((event) => event.type === 'research_stage' ? [event.stage] : []),
+    ['research', 'critic', 'revision'])
+  const report = events.find((event) => event.type === 'completed')?.reportVersion?.report
+  assert.equal(report?.schemaVersion, 2)
+  assert.deepEqual(report?.supportingEvidence, [facts[0]!.id])
+  assert.match(JSON.stringify(report?.criticReview), /等待成交量确认/)
+})
+
+test('反复提交不支持数字的 Memo 会保存可用的降级报告', async () => {
+  const technicalFact = { ...facts[0]!, type: 'technical_evidence', evidenceLevel: 'deterministic_technical',
+    value: { structures: { '20d': { high: 195.86, low: 124.31 } }, drawdown: { maximum: -0.4746 } } }
+  const draft = {
+    executiveSummary: { title: 'NVDA 研究', verdict: '波动仍高', direction: 'neutral' },
+    coreThesis: ['195.86 至 124.31 的最大回撤为 -47.46%。'],
+    supportingEvidence: ['T1'],
+  }
+  const model = createPiModel({ fauxResponses: [draft, draft].map((candidate) => (
+    fauxAssistantMessage(fauxToolCall('submit_analysis_report', candidate), { stopReason: 'toolUse' })
+  )) })
+  const events = []
+  for await (const event of model.analyze({
+    executionId: 'memo-partial', runtimeSettings: runtimeSettings(), symbol: 'NVDA', finalizationOnly: true,
+    systemPrompt: '研究主笔', agentMode: 'flat',
+    memo: { horizon: '1_4_weeks', focusPrompt: null, hasPosition: false },
+    knownFacts: [technicalFact], factAliases: { T1: technicalFact.id },
+    fetchFinancialContext: async () => ({ facts: [technicalFact] }),
+  })) events.push(event)
+  const report = events.find((event) => event.type === 'completed')?.reportVersion?.report
+  assert.equal(report?.availability, 'partial')
+  assert.deepEqual(report?.coreThesis, [])
+  assert.match(JSON.stringify(report?.gaps), /unsupported_numeric_claim/)
 })

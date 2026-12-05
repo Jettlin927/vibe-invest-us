@@ -10,19 +10,19 @@
     { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 8 }
   ],
   "history": [
-    { "name": "yahoo", "enabled": true, "priority": 10, "timeout_seconds": 12 },
-    { "name": "sina", "enabled": true, "priority": 20, "timeout_seconds": 12 },
+    { "name": "yahoo", "enabled": true, "priority": 10, "timeout_seconds": 3 },
+    { "name": "sina", "enabled": true, "priority": 20, "timeout_seconds": 4 },
     { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 12 }
   ],
   "news": [
-    { "name": "yahoo", "enabled": true, "priority": 10, "timeout_seconds": 10 },
-    { "name": "google-news", "enabled": true, "priority": 20, "timeout_seconds": 10 },
-    { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 10 }
+    { "name": "yahoo", "enabled": true, "priority": 10, "timeout_seconds": 3 },
+    { "name": "google-news", "enabled": true, "priority": 20, "timeout_seconds": 3 },
+    { "name": "alpaca", "enabled": true, "priority": 30, "timeout_seconds": 3 }
   ],
   "fundamentals": [
     { "name": "sec", "enabled": true, "priority": 10, "timeout_seconds": 15 }
   ],
   "valuation": [
-    { "name": "yahoo-timeseries", "enabled": true, "priority": 10, "timeout_seconds": 15 }
+    { "name": "yahoo-timeseries", "enabled": true, "priority": 10, "timeout_seconds": 4 }
   ]
 }

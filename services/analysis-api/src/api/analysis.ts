@@ -2,16 +2,19 @@ import type { FastifyInstance } from 'fastify'
 import type { ApplicationServices } from '../service/application.js'
 import { isValidSymbol, normalizeSymbol } from '@vibe-invest/domain/portfolio'
 import { projectResearchView } from '../service/research-export.js'
-import { formatSseEvent } from '@vibe-invest/contracts'
+import { defaultAnalysisHorizon, formatSseEvent, isAnalysisHorizon, parseFocusPrompt } from '@vibe-invest/contracts'
 import { parseLastEventId } from './sse.js'
 
 export function registerAnalysisRoutes(app: FastifyInstance, services: ApplicationServices) {
   const { analysis } = services
-  app.post<{ Body: { symbol?: unknown } }>('/api/analyses', async (request, reply) => {
+  app.post<{ Body: { symbol?: unknown; horizon?: unknown; focusPrompt?: unknown } }>('/api/analyses', async (request, reply) => {
     if (!analysis || typeof request.body?.symbol !== 'string') return reply.status(400).send({ error: 'invalid_analysis' })
     const symbol = normalizeSymbol(request.body.symbol)
     if (!isValidSymbol(symbol)) return reply.status(400).send({ error: 'invalid_symbol' })
-    const result = await analysis.create(symbol)
+    const horizon = request.body.horizon === undefined ? defaultAnalysisHorizon : request.body.horizon
+    const focus = parseFocusPrompt(request.body.focusPrompt)
+    if (!isAnalysisHorizon(horizon) || !focus.ok) return reply.code(400).send({ error: 'invalid_analysis_scope' })
+    const result = await analysis.create(symbol, horizon, focus.focusPrompt)
     return reply.status(202).send(result)
   })
 

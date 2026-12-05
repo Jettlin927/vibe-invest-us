@@ -6,7 +6,12 @@ import test from 'node:test'
 
 import { fauxAssistantMessage, fauxToolCall } from '@earendil-works/pi-ai'
 
-import { createPiModel, type FreeConversationInput, type ModelEvent } from '../src/service/agent-runtime/model.js'
+import { createPiModel as createProductionPiModel, type FreeConversationInput, type ModelEvent } from '../src/service/agent-runtime/model.js'
+
+// These cases exercise the legacy runtime and the historical specialist ledger.
+function createPiModel(options?: Parameters<typeof createProductionPiModel>[0]) {
+  return { ...createProductionPiModel(options), supportsMemo: false }
+}
 import { buildApp as buildProductionApp } from '../src/app.js'
 import { analysisModelTools, newsSpecialistTools } from '../src/service/tools.js'
 import { createTestProductDatabase } from './support/product-database.js'

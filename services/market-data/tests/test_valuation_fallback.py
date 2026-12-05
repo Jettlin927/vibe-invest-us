@@ -53,7 +53,7 @@ def configure_sources(monkeypatch, fundamentals):
             return fundamentals
 
     sources = {
-        "quote": [Market()], "valuation": [Valuation()], "fundamentals": [Fundamentals()],
+        "quote": [Market()], "valuation": [Valuation()], "fundamentals": [Fundamentals()], "history": [],
     }
     monkeypatch.setattr("app.service.financial_data.build_sources", lambda config, capability: sources[capability])
     return sources
@@ -98,7 +98,7 @@ def test_research_context_reuses_fundamentals_for_the_same_valuation_fallback(mo
         fundamentals_source=sources["fundamentals"][0], valuation_source=sources["valuation"][0],
     )
     assert context.valuation.current_multiples == {"ps": 20}
-    assert not any(gap.capability == "valuation" for gap in context.gaps)
+    assert any(gap.category == "source_unavailable" and gap.capability == "valuation" for gap in context.gaps)
     assert any(fact.type == "valuation_multiple" for fact in context.facts)
     assert len({fact.id for fact in context.facts}) == len(context.facts)
 

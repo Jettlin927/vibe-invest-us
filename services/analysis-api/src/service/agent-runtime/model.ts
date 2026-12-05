@@ -1,5 +1,5 @@
 import type { createModels, FauxResponseStep, Tool } from '@earendil-works/pi-ai'
-import type { RuntimeSettings } from '@vibe-invest/contracts'
+import type { AnalysisHorizon, ResearchStage, RuntimeSettings } from '@vibe-invest/contracts'
 
 import type { ActiveBudget } from '../runtime-policy.js'
 import { createProjectedPiModel } from './projected-pi-model.js'
@@ -81,6 +81,7 @@ export type ModelEvent =
     operationId: string
     waitTarget?: string
   }
+  | { type: 'research_stage'; stage: ResearchStage; operationId: string }
   | { type: 'text_delta'; text: string; operationId?: string }
   | { type: 'trace'; entry: TraceEntry }
   | {
@@ -110,6 +111,7 @@ export type AnalyzeInput = {
   symbol: string
   systemPrompt: string
   agentMode?: 'flat'
+  memo?: { horizon: AnalysisHorizon; focusPrompt: string | null; hasPosition: boolean }
   userPrompt?: string
   runtimeContext?: RuntimeContext
   runtimeResume?: RuntimeResume
