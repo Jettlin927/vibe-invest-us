@@ -1,5 +1,4 @@
 from datetime import datetime, timezone
-from urllib.error import HTTPError
 
 from fastapi.testclient import TestClient
 import pytest
@@ -40,12 +39,6 @@ def configure_sources(monkeypatch, fundamentals):
                          observed_at=datetime(2026, 9, 18, 20, tzinfo=timezone.utc),
                          source_reference="https://finance.sina.com.cn/stock/usstock/quotes/NET.html")
 
-    class Valuation:
-        name = "yahoo-timeseries"
-
-        def fetch_with_market_price(self, *args):
-            raise HTTPError("https://query1.finance.yahoo.com/", 429, "Too Many Requests", {}, None)
-
     class Fundamentals:
         name = "sec"
 
@@ -53,14 +46,14 @@ def configure_sources(monkeypatch, fundamentals):
             return fundamentals
 
     sources = {
-        "quote": [Market()], "valuation": [Valuation()], "fundamentals": [Fundamentals()], "history": [],
+        "quote": [Market()], "fundamentals": [Fundamentals()], "history": [],
     }
     monkeypatch.setattr("app.service.financial_data.build_sources", lambda config, capability: sources[capability])
     return sources
 
 
 @pytest.mark.parametrize("eps,expected_pe", [(-0.25, None), (0.5, 50)])
-def test_valuation_rate_limit_keeps_sec_backed_current_multiples(monkeypatch, eps, expected_pe):
+def test_valuation_keeps_sec_backed_current_multiples(monkeypatch, eps, expected_pe):
     configure_sources(monkeypatch, financials(eps))
     response = TestClient(app, raise_server_exceptions=False).post(
         "/v1/valuation-evidence", params={"symbol": "NET"},
@@ -70,7 +63,7 @@ def test_valuation_rate_limit_keeps_sec_backed_current_multiples(monkeypatch, ep
     assert result["currentMultiples"]["ps"] == 20
     assert result["currentMultiples"].get("pe") == expected_pe
     assert "evToRevenue" not in result["currentMultiples"]
-    assert any(source["error"] == "HTTPError:429" for source in result["sources"] if source["status"] == "failed")
+    assert [source["source"] for source in result["sources"]] == ["sina", "sec"]
     assert any(fact["source"] == "sina" for fact in result["facts"])
     assert any(fact["source"] == "sec" for fact in result["facts"])
     ids = {fact["id"] for fact in result["facts"]}
@@ -79,7 +72,7 @@ def test_valuation_rate_limit_keeps_sec_backed_current_multiples(monkeypatch, ep
     assert not any("targetPrice" in method for method in result["methods"].values())
 
 
-def test_valuation_rate_limit_without_fallback_inputs_returns_explicit_gap(monkeypatch):
+def test_valuation_without_inputs_returns_explicit_gap(monkeypatch):
     configure_sources(monkeypatch, {})
     response = TestClient(app, raise_server_exceptions=False).post(
         "/v1/valuation-evidence", params={"symbol": "NET"},
@@ -95,10 +88,10 @@ def test_research_context_reuses_fundamentals_for_the_same_valuation_fallback(mo
     context = build_financial_context(
         "NET", datetime(2026, 9, 21, tzinfo=timezone.utc),
         quote_sources=sources["quote"], history_sources=[], news_sources=[],
-        fundamentals_source=sources["fundamentals"][0], valuation_source=sources["valuation"][0],
+        fundamentals_source=sources["fundamentals"][0],
     )
     assert context.valuation.current_multiples == {"ps": 20}
-    assert any(gap.category == "source_unavailable" and gap.capability == "valuation" for gap in context.gaps)
+    assert not any(gap.category == "source_unavailable" and gap.capability == "valuation" for gap in context.gaps)
     assert any(fact.type == "valuation_multiple" for fact in context.facts)
     assert len({fact.id for fact in context.facts}) == len(context.facts)
 

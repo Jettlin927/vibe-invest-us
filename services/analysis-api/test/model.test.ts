@@ -257,7 +257,6 @@ test('自由对话仅在结构化新闻来源不合格后的下一轮投影 Web 
       await onStart(); calls.push(name)
       if (name === 'search_evidence') return { result: {
         facts: [], eligibility: { eligible: true, normalizedQuery: 'NVDA event', reasons: [
-          { source: 'yahoo', reason: 'empty' },
           { source: 'google-news', reason: 'title_only' },
           { source: 'alpaca', reason: 'unavailable' },
         ] },
@@ -3375,4 +3374,20 @@ test('Memo 保存已核验的同句内容并记录被移除的局部主张', () 
   }, { symbol: 'NVDA', horizon: '1_4_weeks', focusPrompt: null, hasPosition: false }, [quote])
   assert.deepEqual(memo.coreThesis, ['现价151.70美元，未来1—4周继续观察波动。'])
   assert.deepEqual(issues, [{ path: 'coreThesis[0]', rule: 'unsupported_numeric_claim', claim: '目标价999美元' }])
+})
+
+
+test('模型缺少核心论点时，以有来源的行情和财务摘要保留报告', () => {
+  const ref = 'https://example.com/report'
+  const close = { id: 'sip-close', type: 'regular_close', value: 138.81, source: 'alpaca-sip', sourceReference: ref,
+    fetchedAt: '2026-12-05T21:00:00Z', observedAt: '2026-12-04T21:00:00Z' }
+  const supplement = { ...close, id: 'sec-supplement', type: 'supplemental_financial', source: 'sec',
+    observedAt: '2026-10-25', value: { metrics: [{ metric: 'revenue', value: 115_844_000_000 }] } }
+  const { memo, issues } = finalizeMemo({
+    executiveSummary: { title: 'NVDA', verdict: '观察' },
+  }, { symbol: 'NVDA', horizon: '1_4_weeks', focusPrompt: null, hasPosition: false }, [close, supplement])
+  assert.match(memo.coreThesis[0]!, /SIP 正常收盘为 138.81/)
+  assert.match(memo.coreThesis[1]!, /8-K 未审计单季营业收入为 1158.44 亿美元/)
+  assert.deepEqual(memo.supportingEvidence, [close.id, supplement.id])
+  assert.ok(issues.some(({ path, rule }) => path === 'coreThesis' && rule === 'required'))
 })

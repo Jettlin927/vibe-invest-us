@@ -635,7 +635,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           }
           if (!draft && !input.finalizationOnly) {
             try {
-              const answer = await oneTurn(input.systemPrompt + '\n证据已冻结。直接输出一个完整 JSON 候选；不要调用任何工具。',
+              const answer = await oneTurn(input.systemPrompt + '\n证据已冻结。直接输出完整 JSON，coreThesis 必须包含两条有证据的简明判断。',
                 JSON.stringify({ evidence, schema: memoShape }), [], 20_000)
               if (answer.role === 'assistant' && answer.stopReason !== 'error') {
                 const parsed = readMemoJson(contentText(answer.content))
@@ -781,7 +781,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               await onStart()
               return failed(
                 'tool_not_available：search_web_evidence 尚未解锁。'
-                + '解锁条件：同一规范化查询连续三个既定新闻源均不合格；'
+                + '解锁条件：同一规范化查询的已配置新闻源均无可用证据；'
                 + '解锁后 query 必须与该次 search_evidence 的查询一致。',
               )
             }
@@ -2085,8 +2085,8 @@ function stringParam(value: unknown, key: string) {
 function normalizeQuery(value: string) { return value.trim().replace(/\s+/g, ' ').toLowerCase() }
 function validWebSearchReasons(reasons: Array<{ source: string; reason: string }>) {
   const allowed = ['unavailable', 'empty', 'irrelevant', 'title_only']
-  return reasons.length === 3
-    && new Set(reasons.map(({ source }) => source)).size === 3
+  return reasons.length > 0
+    && new Set(reasons.map(({ source }) => source)).size === reasons.length
     && reasons.every(({ source, reason }) => Boolean(source) && allowed.includes(reason))
 }
 function createWebSearchGate(

@@ -12,19 +12,15 @@ from app.adapters.sources import (
     SinaHistorySource,
     SinaQuoteSource,
     TencentQuoteSource,
-    YahooHistorySource,
-    YahooNewsSource,
-    YahooValuationSource,
     configure_diagnostics,
 )
 
 
 SOURCE_CLASSES = {
     "quote": {"alpaca": AlpacaQuoteSource, "sina": SinaQuoteSource, "tencent": TencentQuoteSource},
-    "history": {"alpaca": AlpacaHistorySource, "sina": SinaHistorySource, "yahoo": YahooHistorySource},
-    "news": {"alpaca": AlpacaNewsSource, "yahoo": YahooNewsSource, "google-news": GoogleNewsSource},
+    "history": {"alpaca": AlpacaHistorySource, "sina": SinaHistorySource},
+    "news": {"alpaca": AlpacaNewsSource, "google-news": GoogleNewsSource},
     "fundamentals": {"sec": SecFundamentalsSource},
-    "valuation": {"yahoo-timeseries": YahooValuationSource},
 }
 
 

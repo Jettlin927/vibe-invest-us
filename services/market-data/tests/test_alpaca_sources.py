@@ -12,7 +12,7 @@ def test_highest_success_rate_sources_are_first_by_default():
 
     assert [source.name for source in build_sources(config, "quote")][:2] == ["tencent", "sina"]
     assert [source.name for source in build_sources(config, "history")] == ["alpaca-sip"]
-    assert [source.name for source in build_sources(config, "news")] == ["alpaca", "yahoo", "google-news"]
+    assert [source.name for source in build_sources(config, "news")] == ["alpaca", "google-news"]
 
 
 def test_alpaca_quote_uses_latest_trade_and_iex_by_default(monkeypatch):

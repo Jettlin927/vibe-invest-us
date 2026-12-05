@@ -32,7 +32,7 @@ from app.domain.models import (
     TechnicalKeyLevels,
     PriceWindowResult,
 )
-from app.domain.valuation import COMPARABLES, ValuationResult, valuation_evidence
+from app.domain.valuation import COMPARABLES, ValuationResult
 
 
 _FINANCIAL_CONTEXT_EXECUTOR = ThreadPoolExecutor(
@@ -47,7 +47,6 @@ def build_financial_context(
     history_sources: Iterable[Any],
     news_sources: Iterable[Any],
     fundamentals_source: Optional[Any],
-    valuation_source: Optional[Any] = None,
 ) -> FinancialContext:
     normalized_symbol = symbol.upper()
     history_sources = list(history_sources)
@@ -67,40 +66,22 @@ def build_financial_context(
     )
 
     quote = quote_future.result()
-    valuation_future = None
-    if valuation_source is not None:
-        quote_value = quote.value if isinstance(quote.value, Quote) else None
-        valuation_future = _FINANCIAL_CONTEXT_EXECUTOR.submit(
-            _fetch_valuation, valuation_source, normalized_symbol, quote_value,
-        )
-
     history = history_future.result()
     news = news_future.result()
     fundamentals = fundamentals_future.result()
-    if valuation_future is None:
-        valuation = None
-        valuation_sources = []
-        valuation_gap = DataGap(capability="valuation", reason="source_disabled")
-    else:
-        valuation, valuation_sources, valuation_gap = valuation_future.result()
-    fallback_valuation = None
-    if valuation is None or not getattr(valuation, "current_multiples", {}):
-        fallback_valuation = _fallback_valuation_evidence(
-            normalized_symbol, now, quote, fundamentals, valuation_sources, history.value or [],
+    valuation_result = _valuation_from_market_and_filings(
+        normalized_symbol, now, quote, fundamentals, history.sources, history.value or [],
+    )
+    valuation = None
+    if valuation_result.currentMultiples:
+        valuation = ValuationResult(
+            symbol=normalized_symbol, industry=valuation_result.industry or "unsupported",
+            comparable_symbols=valuation_result.authorizedComparables, comparables=[],
+            methods={name: method.model_dump(exclude_none=True) for name, method in valuation_result.methods.items()},
+            historical_ranges=valuation_result.historicalRanges, current_multiples=valuation_result.currentMultiples,
+            inputs=valuation_result.inputs, input_observed_at={},
+            source="deterministic-calculation", as_of=quote.value.observed_at.isoformat(),
         )
-        if fallback_valuation.currentMultiples:
-            valuation = ValuationResult(
-                symbol=normalized_symbol, industry=fallback_valuation.industry or "unsupported",
-                comparable_symbols=fallback_valuation.authorizedComparables, comparables=[],
-                methods={name: method.model_dump(exclude_none=True)
-                         for name, method in fallback_valuation.methods.items()}, historical_ranges=fallback_valuation.historicalRanges,
-                current_multiples=fallback_valuation.currentMultiples, inputs=fallback_valuation.inputs, input_observed_at={},
-                source="deterministic-calculation", as_of=quote.value.observed_at.isoformat(),
-            )
-            valuation_sources = fallback_valuation.sources
-            valuation_gap = None
-        else:
-            fallback_valuation = None
     gaps = []
     for capability, result in (("quote", quote), ("history", history), ("news", news), ("fundamentals", fundamentals)):
         if result.value is None and not result.items:
@@ -109,10 +90,7 @@ def build_financial_context(
                                 else "capability_missing"))
     if isinstance(fundamentals.value, dict):
         gaps.extend(DataGap(**gap) for gap in fundamentals.value.get("gaps", []))
-    if valuation_gap:
-        gaps.append(valuation_gap)
-    if fallback_valuation is not None:
-        gaps.extend(fallback_valuation.gaps)
+    gaps.extend(valuation_result.gaps)
 
     history_bars = history.value
     indicators = None
@@ -137,19 +115,12 @@ def build_financial_context(
             fetchedAt=now.isoformat(), source="deterministic-calculation",
             sourceReference="internal://indicators",
         ))
-    if fallback_valuation is not None:
-        existing_ids = {fact.id for fact in facts}
-        facts.extend(fact for fact in fallback_valuation.facts if fact.id not in existing_ids)
-    elif valuation is not None:
-        facts.append(AtomicFact(
-            id=f"fact:{normalized_symbol}:valuation:{now.isoformat()}", type="valuation",
-            value=valuation.model_dump(), observedAt=valuation.as_of or now.isoformat(), fetchedAt=now.isoformat(),
-            source=valuation.source, sourceReference="https://finance.yahoo.com/",
-        ))
+    existing_ids = {fact.id for fact in facts}
+    facts.extend(fact for fact in valuation_result.facts if fact.id not in existing_ids)
     return FinancialContext(
         symbol=normalized_symbol, fetched_at=now, quote=quote, history=history, news=news,
         fundamentals=fundamentals, indicators=indicators, valuation=valuation,
-        valuation_sources=valuation_sources, facts=facts, gaps=gaps,
+        valuation_sources=valuation_result.sources, facts=facts, gaps=gaps,
     )
 
 
@@ -227,7 +198,6 @@ def financial_metric_series_result(symbol: str, metric: str, cursor: Optional[st
 
 
 def valuation_evidence_result(symbol: str, now: datetime, quote_sources: Iterable[Any],
-                              valuation_source: Optional[Any],
                               fundamentals_source: Optional[Any] = None,
                               history_sources: Iterable[Any] = ()) -> ValuationEvidenceResult:
     normalized_symbol = symbol.strip().upper()
@@ -239,48 +209,13 @@ def valuation_evidence_result(symbol: str, now: datetime, quote_sources: Iterabl
         _first_available_history_range, history_sources, normalized_symbol,
         (now - timedelta(days=550)).date().isoformat(), now.date().isoformat(), 252,
     )
-    quote = quote_future.result()
-    quote_value = quote.value if isinstance(quote.value, Quote) else None
-    result, sources, _ = _fetch_valuation(valuation_source, normalized_symbol, quote_value) \
-        if valuation_source is not None else (None, [], None)
-    if result is None or not result.current_multiples:
-        history = history_future.result()
-        fallback = _fallback_valuation_evidence(
-            normalized_symbol, now, quote, fundamentals_future.result(), [*sources, *history.sources], history.value or [],
-        )
-        if result is None or fallback.currentMultiples:
-            return fallback
-    snapshot_value = {
-        "symbol": result.symbol, "industry": result.industry,
-        "authorizedComparables": result.comparable_symbols,
-        "comparables": result.comparables,
-        "inputs": result.inputs,
-        "inputObservedAt": result.input_observed_at,
-        "currentMultiples": result.current_multiples,
-        "historicalRanges": result.historical_ranges,
-        "methods": {name: value.model_dump(exclude_none=True) for name, value in result.methods.items()},
-        "asOf": result.as_of,
-    }
-    fingerprint = sha256(json.dumps(
-        snapshot_value, sort_keys=True, separators=(",", ":"),
-    ).encode()).hexdigest()[:16]
-    snapshot = AtomicFact(
-        id=f"fact:{normalized_symbol}:valuation-inputs:{fingerprint}",
-        type="valuation_inputs", value=snapshot_value,
-        observedAt=max(result.input_observed_at.values(), default=result.as_of or now.isoformat()),
-        fetchedAt=now.isoformat(),
-        source=result.source, sourceReference="https://finance.yahoo.com/",
-        evidenceLevel="verified_valuation_input",
-    )
-    evidence = valuation_evidence(result, now, [snapshot.id])
-    method_facts = evidence.pop("facts")
-    return ValuationEvidenceResult(
-        **evidence, industry=result.industry, inputs=result.inputs, facts=[snapshot, *method_facts],
-        sources=[SourceStatus(source=result.source, status="ok", item_count=len(method_facts))],
+    history = history_future.result()
+    return _valuation_from_market_and_filings(
+        normalized_symbol, now, quote_future.result(), fundamentals_future.result(), history.sources, history.value or [],
     )
 
 
-def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, history=()):
+def _valuation_from_market_and_filings(symbol, now, quote, fundamentals, sources, history=()):
     """仅以已验证的行情市值和 SEC TTM 计算当前倍数，不生成目标价。"""
     market = quote.value if isinstance(quote.value, Quote) else None
     financials = fundamentals.value if isinstance(fundamentals.value, dict) else {}
@@ -294,8 +229,7 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, hist
     multiples = {}
     industry, peers = COMPARABLES.get(symbol, ("unsupported", []))
     inputs = {}
-    gaps = [DataGap(capability="valuation", reason="source_unavailable", category="source_unavailable")
-            for source in sources if source.source == "yahoo-timeseries" and source.status in {"failed", "unavailable"}]
+    gaps = []
     historical = _historical_pe(financials.get("quarters", []), history)
     sensitivity = {}
     methods = {
@@ -310,9 +244,9 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, hist
         }
         fingerprint = sha256(json.dumps(market_value, sort_keys=True).encode()).hexdigest()[:16]
         market_fact = AtomicFact(
-            id=f"fact:{symbol}:valuation-market:{quote.adopted_source}:{market.observed_at.isoformat()}:{fingerprint}",
+            id=f"fact:{symbol}:valuation-market:{quote.adopted_source}:{market.observed_at.isoformat()}:v2:{fingerprint}",
             type="valuation_inputs", value=market_value,
-            observedAt=market.observed_at.isoformat(), fetchedAt=now.isoformat(),
+            observedAt=market.observed_at.isoformat(), fetchedAt=(market.fetched_at or now).isoformat(),
             source=quote.adopted_source, sourceReference=market.source_reference,
             evidenceLevel="verified_valuation_input",
         )
@@ -490,12 +424,6 @@ def search_news_facts(keyword: str, now: datetime, news_sources: Iterable[Any],
         ))
     if not include_eligibility:
         return facts[:30], statuses
-    if len(source_items) != 3:
-        eligibility = {"eligible": False, "normalizedQuery": normalized_keyword, "reasons": [
-            {"source": name, "reason": error or ("empty" if not items else "title_only")}
-            for name, items, error in source_items
-        ]}
-        return facts[:30], statuses, eligibility
     query_terms = {term.lower() for term in normalized_keyword.split() if len(term) > 1}
     qualified_urls = set(qualified_urls or [])
     reasons = []
@@ -511,7 +439,7 @@ def search_news_facts(keyword: str, now: datetime, news_sources: Iterable[Any],
             reason = "title_only" if relevant else "irrelevant"
         reasons.append({"source": name, "reason": reason})
     eligibility = {
-        "eligible": all(item["reason"] in {"unavailable", "empty", "irrelevant", "title_only"} for item in reasons),
+        "eligible": bool(reasons) and all(item["reason"] in {"unavailable", "empty", "irrelevant", "title_only"} for item in reasons),
         "normalizedQuery": normalized_keyword, "reasons": reasons,
     }
     return facts[:30], statuses, eligibility
@@ -920,23 +848,6 @@ def _first_available(sources: Iterable[Any], symbol: str) -> CapabilityResult:
     return _capability_result([_fetch_source(source, symbol) for source in sources])
 
 
-def _fetch_valuation(source, symbol: str, quote: Optional[Quote]):
-    try:
-        if hasattr(source, "fetch_with_market_price"):
-            value = source.fetch_with_market_price(
-                symbol,
-                quote.price if quote else None,
-                quote.observed_at.isoformat() if quote else None,
-            )
-        else:
-            value = source.fetch(symbol)
-        return value, [SourceStatus(source=source.name, status="ok", item_count=1)], None
-    except Exception as error:
-        return None, [SourceStatus(
-            source=source.name, status="unavailable" if isinstance(error, SourceCoolingDown) else "failed", error=_safe_error(error), item_count=0,
-        )], DataGap(capability="valuation", reason="source_unavailable")
-
-
 def _first_available_chain(source_groups, scheduler) -> List[CapabilityResult]:
     """按优先级依次尝试每个标的的源，第一个有结果的源即被采用。
 
@@ -963,9 +874,9 @@ def _fetch_first_available(sources, symbol: str):
 
 
 def _quote_fact(symbol, now, source, quote, fact_type="quote"):
-    session_id = f":{quote.market_session}" if quote.market_session else ""
+    identity = sha256(f"{quote.price!r}:{quote.market_session}".encode()).hexdigest()[:12]
     return AtomicFact(
-        id=f"fact:{symbol}:{fact_type}:{source}:{quote.observed_at.isoformat()}{session_id}",
+        id=f"fact:{symbol}:{fact_type}:{source}:{quote.observed_at.isoformat()}:v2:{identity}",
         type=fact_type, value=quote.price, observedAt=quote.observed_at.isoformat(),
         fetchedAt=(quote.fetched_at or now).isoformat(), source=source, sourceReference=quote.source_reference,
         marketSession=quote.market_session, evidenceLevel="verified_market" if fact_type == "regular_close" else None,

@@ -14,13 +14,9 @@
   ],
   "news": [
     { "name": "alpaca", "enabled": true, "priority": 10, "timeout_seconds": 3 },
-    { "name": "yahoo", "enabled": true, "priority": 20, "timeout_seconds": 3 },
     { "name": "google-news", "enabled": true, "priority": 30, "timeout_seconds": 3 }
   ],
   "fundamentals": [
     { "name": "sec", "enabled": true, "priority": 10, "timeout_seconds": 15 }
-  ],
-  "valuation": [
-    { "name": "yahoo-timeseries", "enabled": true, "priority": 10, "timeout_seconds": 4 }
   ]
 }

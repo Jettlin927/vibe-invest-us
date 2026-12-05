@@ -91,7 +91,24 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
     : null
   if (valuation.targetPrice && !targetPrice) issue('valuationAndTechnicals.targetPrice', 'unverified_valuation')
   const coreThesis = texts(source.coreThesis, 'coreThesis')
-  if (!coreThesis.length) issue('coreThesis', 'required')
+  const snapshotEvidence: string[] = []
+  if (!coreThesis.length) {
+    issue('coreThesis', 'required')
+    const close = facts.find((fact) => fact.type === 'regular_close')
+    const closePrice = price(close?.value)
+    if (close && closePrice !== null) {
+      coreThesis.push(close.observedAt.slice(0, 10) + ' 的 SIP 正常收盘为 ' + closePrice.toFixed(2) + ' 美元。')
+      snapshotEvidence.push(close.id)
+    }
+    const supplement = facts.find((fact) => fact.type === 'supplemental_financial')
+    const value = record(supplement?.value)
+    const revenue = list(value.metrics).map(record).find((metric) => metric.metric === 'revenue')?.value
+    if (supplement && typeof revenue === 'number' && Number.isFinite(revenue)) {
+      coreThesis.push('截至 ' + supplement.observedAt.slice(0, 10) + '，8-K 未审计单季营业收入为 '
+        + (revenue / 100_000_000).toFixed(2) + ' 亿美元。')
+      snapshotEvidence.push(supplement.id)
+    }
+  }
   const pointList = (value: unknown, path: string) => list(value).flatMap((item, index) => {
     const row = record(item)
     const at = `${path}[${index}]`
@@ -157,12 +174,13 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
     invalidationConditions: texts(source.invalidationConditions, 'invalidationConditions'),
     positionPlaybook: personalImpact ? { personalImpact, actionPlan: read(position.actionPlan, 'positionPlaybook.actionPlan'),
       conditionalSuggestion: read(position.conditionalSuggestion, 'positionPlaybook.conditionalSuggestion') } : null,
-    criticReview, supportingEvidence: [...new Set([...supportingEvidence, ...fallbackMultiples.map(({ id }) => id)])],
+    criticReview, supportingEvidence: [...new Set([...supportingEvidence, ...snapshotEvidence, ...fallbackMultiples.map(({ id }) => id)])],
     contraryEvidence, limitations: [], title,
     marketState: verdict || '证据不足', trend: labels[verdict ? direction : 'neutral'],
   }
   memo.limitations = [...new Set([
     ...texts(source.limitations, 'limitations'), ...additionalLimitations,
+    ...(snapshotEvidence.length ? ['主笔未形成可核验的核心论点，保留了行情和财务证据摘要。'] : []),
     ...(issues.length ? ['部分判断缺少可核实依据，已从对应章节移除。'] : []),
   ])]
   if (!isMemoReportV2(memo)) throw new Error('memo_report_contract_invalid')
