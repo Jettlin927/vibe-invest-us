@@ -609,6 +609,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           const evidence = {
             symbol: input.symbol, horizon: memoInput.horizon, focusPrompt: memoInput.focusPrompt,
             contextScope: input.runtimeContext?.content.contextScope, facts: compactFacts.slice(0, 110),
+            ...(memoInput.hasPosition ? { personalContext: input.runtimeContext?.content.personalContext } : {}),
           }
           const oneTurn = async (systemPrompt: string, message: string, tools: Tool[], timeoutMs: number) => {
             const signal = AbortSignal.any([agentSignal, AbortSignal.timeout(timeoutMs)])
@@ -661,9 +662,15 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
             phase('revision')
             if (review) {
               try {
-                const answer = await oneTurn(input.systemPrompt + '\n结合反方意见修订，交锋数组逐条包含 id、challenge、disposition、response。',
+                const revisionShape = { ...memoShape, criticReview: { exchanges: [
+                  { id: 'C1', disposition: 'accepted|partially_accepted|rebutted', response: '针对该项质疑的具体回应' },
+                ] } }
+                const answer = await oneTurn(input.systemPrompt
+                  + '\n保留可核验的初稿内容，按反方意见修订。直接输出一个完整 JSON 对象。'
+                  + 'criticReview.exchanges 必须逐一回应 findings 中的全部 id，写明采纳方式和具体理由。'
+                  + '回应避免重复数字，优先说明如何修改结论、条件或风险。',
                   JSON.stringify({ context: JSON.parse(prompt), review: projectFactIds(review, aliasIndex),
-                    validationIssues: draftIssues, schema: memoShape }), [memoTool], 25_000)
+                    validationIssues: draftIssues, schema: revisionShape }), [], 25_000)
                 if (answer.role === 'assistant' && answer.stopReason !== 'error') {
                   const call = answer.content.find((part) => part.type === 'toolCall' && part.name === memoTool.name)
                   const candidate = call?.type === 'toolCall' ? call.arguments : readMemoJson(contentText(answer.content))

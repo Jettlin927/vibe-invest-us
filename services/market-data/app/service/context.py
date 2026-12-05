@@ -346,8 +346,10 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, hist
                 pending.extend(fact.value.get("inputFactIds", []))
             else:
                 multiple = round(numerator / denominator, 4)
+                sensitivity[method] = [round(multiple * 0.8, 4), round(multiple * 1.2, 4)]
                 value = {
                     "method": method, "multiple": multiple, "formula": formula, "unit": "multiple",
+                    "sensitivityRange": sensitivity[method],
                     "inputFactIds": [market_fact.id, *input_ids],
                     "financialPeriod": ttm.get("through_period"),
                 }
@@ -362,7 +364,6 @@ def _fallback_valuation_evidence(symbol, now, quote, fundamentals, sources, hist
                 selected[market_fact.id] = market_fact
                 selected[fact.id] = fact
                 multiples[method] = multiple
-                sensitivity[method] = [round(multiple * 0.8, 4), round(multiple * 1.2, 4)]
                 methods[method] = {"status": "unavailable", "reason": "no_verified_target_price_anchor"}
                 continue
             methods[method] = {"status": "unavailable", "reason": "missing_financial_input_evidence"}

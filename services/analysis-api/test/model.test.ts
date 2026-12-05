@@ -3289,7 +3289,7 @@ test('买方 Memo 使用同一模型独立审稿并保存短编号回填后的�
       assert.match(JSON.stringify(context.messages), /财报/)
       return fauxAssistantMessage(fauxText(JSON.stringify(review)))
     },
-    fauxAssistantMessage(fauxToolCall('submit_analysis_report', revised), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxText(JSON.stringify(revised))),
   ] })
   const events = []
   for await (const event of model.analyze({

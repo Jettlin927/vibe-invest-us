@@ -117,6 +117,17 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
       }
     }),
   } : null
+  const multiples: Record<string, string> = { pe: '市盈率', ps: '市销率', evToRevenue: '企业价值/收入', evToEbitda: '企业价值/EBITDA' }
+  const fallbackMultiples = facts.flatMap((fact) => {
+    const reported = record(fact.value), method = multiples[text(reported.method)]
+    const value = price(reported.multiple)
+    const [left, right] = list(reported.sensitivityRange).map(price)
+    if (fact.type !== 'valuation_multiple' || !method || value === null || left == null || right == null) return []
+    return [{ id: fact.id, text: method + ' ' + value.toFixed(2) + ' 倍（敏感性区间 ' + left.toFixed(2) + '–' + right.toFixed(2) + ' 倍）' }]
+  })
+  const valuationNarrative = read(valuation.valuationSummary, 'valuationAndTechnicals.valuationSummary')
+  const deterministicValuation = !targetPrice && fallbackMultiples.length
+    ? fallbackMultiples.map((item) => item.text).join('，') + '。现有数据未形成可核验的目标价。' : ''
   const position = record(source.positionPlaybook)
   const personalImpact = input.hasPosition ? read(position.personalImpact, 'positionPlaybook.personalImpact') : ''
   const memo: MemoReportV2 = {
@@ -134,7 +145,7 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
         impact: read(row.impact, `${at}.impact`, evidence) }] : []
     }),
     bullCase: pointList(source.bullCase, 'bullCase'), bearCase: pointList(source.bearCase, 'bearCase'),
-    valuationAndTechnicals: { valuationSummary: read(valuation.valuationSummary, 'valuationAndTechnicals.valuationSummary'),
+    valuationAndTechnicals: { valuationSummary: [valuationNarrative, deterministicValuation].filter(Boolean).join(' '),
       technicalSummary: read(valuation.technicalSummary, 'valuationAndTechnicals.technicalSummary'), targetPrice },
     scenarios: list(source.scenarios).flatMap((item, index) => {
       const row = record(item), at = `scenarios[${index}]`
@@ -145,7 +156,8 @@ export function finalizeMemo(raw: unknown, input: NonNullable<AnalyzeInput['memo
     invalidationConditions: texts(source.invalidationConditions, 'invalidationConditions'),
     positionPlaybook: personalImpact ? { personalImpact, actionPlan: read(position.actionPlan, 'positionPlaybook.actionPlan'),
       conditionalSuggestion: read(position.conditionalSuggestion, 'positionPlaybook.conditionalSuggestion') } : null,
-    criticReview, supportingEvidence, contraryEvidence, limitations: [], title,
+    criticReview, supportingEvidence: [...new Set([...supportingEvidence, ...fallbackMultiples.map(({ id }) => id)])],
+    contraryEvidence, limitations: [], title,
     marketState: verdict || '证据不足', trend: labels[verdict ? direction : 'neutral'],
   }
   memo.limitations = [...new Set([
