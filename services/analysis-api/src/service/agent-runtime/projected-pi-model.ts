@@ -657,7 +657,8 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
                 return {}
               }
               status = 'completed'
-              requestedTools = answer.content.flatMap((part) => part.type === 'toolCall' ? [part.name] : [])
+              requestedTools = answer.content.flatMap((part) => part.type === 'toolCall'
+                ? [toolRegistry.definition(part.name) ? part.name : unavailableToolName] : [])
               if (requestedTools.length) { result = 'unexpected_tool'; return {} }
               const parsed = readMemoJson(contentText(answer.content))
               result = Object.keys(parsed).length ? 'json' : 'empty'
@@ -1685,7 +1686,7 @@ async function runProjectedAgent(config: {
         type: 'assistant_message',
         content: event.message.content.filter((item) => item.type !== 'thinking').map((item) => (
           item.type === 'toolCall' && !visibleTools.some(({ name }) => name === item.name)
-            ? { ...item, arguments: {} } : item
+            ? { ...item, name: unavailableToolName, arguments: {} } : item
         )),
         stopReason: event.message.stopReason,
         usage: event.message.usage,
@@ -1726,8 +1727,9 @@ async function runProjectedAgent(config: {
           : config.role === 'news'
             ? `${providerId}:news-attempt:${turnIndex}:position:${index + 1}`
             : `${providerId}:main-attempt:${turnIndex}:position:${index + 1}`
-        const requestedTool = visibleTools.some(({ name }) => name === call.name) ? undefined : call.name
-        if (requestedTool) call.name = unavailableToolName
+        const visible = visibleTools.some(({ name }) => name === call.name)
+        const requestedTool = !visible && toolRegistry.definition(call.name) ? call.name : undefined
+        if (!visible) call.name = unavailableToolName
         batch.calls.push({
           toolCallId: call.id, toolName: call.name, position: index + 1,
           input: call.name === unavailableToolName ? {} : call.arguments,
