@@ -621,7 +621,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           }
           let memoTurnIndex = outcome.turnCount
           const oneTurn = async (stage: 'draft' | 'critic' | 'revision', systemPrompt: string,
-            message: unknown, timeoutMs: number) => {
+            message: unknown, timeoutMs: number, evidenceCount = evidence.facts.length) => {
             const phaseTimeout = AbortSignal.timeout(timeoutMs)
             const signal = AbortSignal.any([agentSignal, phaseTimeout])
             const createdAt = new Date().toISOString()
@@ -671,7 +671,7 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
                   status: agentSignal.aborted ? 'cancelled' : status, usageStatus: tokens.status,
                   usage: tokens.usage, completedAt: new Date().toISOString() })
               }
-              queue.push(trace({ type: 'memo_model_result', phase: stage, evidenceCount: evidence.facts.length,
+              queue.push(trace({ type: 'memo_model_result', phase: stage, evidenceCount,
                 outcome: result, requestedTools, stopReason: phaseTimeout.aborted ? 'phase_timeout' : stopReason,
                 operationId: `${requestId}:result` }))
             }
@@ -681,7 +681,8 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
               const parsed = await oneTurn('draft', input.systemPrompt
                 + '\n取证已经结束。只用随附的冻结证据，直接输出简洁 JSON。先写一句主结论和两条有证据的核心论点，'
                 + '把用到的短编号填入 supportingEvidence。每个可选章节仅保留最重要且有依据的内容，可留空。'
-                + '提到金额、比率或日期时沿用事实中的口径和期间，避免罗列数字。',
+                + '提到金额、比率或日期时沿用事实中的口径和期间，避免罗列数字。'
+                + '以滚动十二个月为分母的倍数可写 TTM；敏感性区间跟在对应倍数后。',
                 { evidence, schema: memoShape }, 20_000)
               if (parsed.executiveSummary) {
                 draft = revised = resolveFactAliases(parsed, aliasIndex)
@@ -693,15 +694,34 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
           }
           if (!input.runtimeFollowUp && !input.finalizationOnly) {
             phase('critic')
-            const context = { evidence, draft: projectFactIds(draft, aliasIndex) }
+            const shortDraft = asRecord(projectFactIds(draft, aliasIndex))
+            const cited = new Set([...asStringArray(shortDraft.supportingEvidence), ...asStringArray(shortDraft.contraryEvidence),
+              ...['bullCase', 'bearCase', 'catalysts'].flatMap((key) => {
+                const rows = shortDraft[key]
+                return Array.isArray(rows) ? rows.flatMap((row) => asStringArray(asRecord(row).evidence)) : []
+              })])
+            const citedFacts = compactFacts.filter(({ alias, evidenceLevel }) => cited.has(alias)
+              && evidenceLevel !== 'title_only' && evidenceLevel !== 'lead').slice(0, 10)
+            const reviewAnchors = compactFacts.filter(({ type }) => ['regular_close', 'technical_evidence',
+              'valuation_multiple', 'supplemental_financial', 'financial_quality_flag'].includes(type))
+            const focusedFacts = [...new Set([...citedFacts, ...reviewAnchors])].slice(0, 18).map((fact) => {
+              if (!['filing_document', 'news_document'].includes(fact.type)) return fact
+              const value = asRecord(fact.value)
+              return { ...fact, value: { ...value,
+                ...(typeof value.summary === 'string' ? { summary: value.summary.slice(0, 480) } : {}),
+                ...(Array.isArray(value.passages) ? { passages: asStringArray(value.passages).slice(0, 2)
+                  .map((passage) => passage.slice(0, 480)) } : {}),
+              } }
+            })
+            const reviewContext = { evidence: { ...evidence, facts: focusedFacts }, draft: shortDraft }
             try {
               if (draft) {
                 const parsed = await oneTurn('critic',
-                  '你是独立只读反方风控。仅依据随附的冻结证据和初稿，指出最重要的一到三项可验证风险。'
-                    + '每项引用已有短编号，数字只用已有证据。'
+                  '你是独立只读反方风控。依据随附的初稿、引用证据和关键反证，提出最重要的一到两项质疑。'
+                    + '用短句，每项引用已有短编号；不要复述整份报告。'
                     + '只输出 JSON，格式为 {"overallVerdict":"pass或revise","summary":"摘要","findings":'
                     + '[{"id":"C1","severity":"high或medium或low","category":"missing_risk或weak_evidence或logic_gap或valuation_stretch或timing_risk或other","challenge":"具体质疑","evidence":["F1"],"suggestedRevision":"修订建议"}]}。',
-                  context, 18_000,
+                  reviewContext, 18_000, focusedFacts.length,
                 )
                 const resolved = resolveFactAliases(parsed, aliasIndex)
                 if (isCriticReview(resolved)) review = { ...resolved, findings: resolved.findings.slice(0, 5) }
@@ -717,11 +737,14 @@ export function createProjectedPiModel(options: ModelOptions = {}) {
                   { id: 'C1', disposition: 'accepted|partially_accepted|rebutted', response: '针对该项质疑的具体回应' },
                 ] } }
                 const candidate = await oneTurn('revision', input.systemPrompt
-                  + '\n只用已有证据，保留可核验的主结论和核心论点，按反方意见修订。直接输出简洁 JSON。'
+                  + '\n只用已有证据修订初稿。直接输出 JSON，省略没有修改的章节。'
                   + 'criticReview.exchanges 必须逐一回应 findings 中的全部 id，写明采纳方式和具体理由。'
                   + '回应避免重复数字，优先说明如何修改结论、条件或风险。',
-                  { context, review: projectFactIds(review, aliasIndex), validationIssues: draftIssues, schema: revisionShape }, 25_000)
-                if (candidate.executiveSummary) revised = resolveFactAliases(candidate, aliasIndex)
+                  { context: reviewContext, review: projectFactIds(review, aliasIndex), validationIssues: draftIssues, schema: revisionShape },
+                  25_000, focusedFacts.length)
+                if (Array.isArray(asRecord(candidate.criticReview).exchanges)) {
+                  revised = { ...asRecord(draft), ...asRecord(resolveFactAliases(candidate, aliasIndex)) }
+                }
                 else limitations.push('修订稿未完成，已保存可核验的初稿。')
               } catch (error) {
                 if (agentSignal.aborted) throw error
