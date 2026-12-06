@@ -35,8 +35,13 @@ type TraceEntry =
   }
   | { type: 'model_event'; event: unknown; operationId?: string }
   | {
+    type: 'memo_model_result'; phase: 'draft' | 'critic' | 'revision'; evidenceCount: number
+    outcome: 'json' | 'empty' | 'unexpected_tool' | 'failed'; requestedTools: string[]
+    stopReason?: string; operationId: string
+  }
+  | {
     type: 'tool_call'; name: string; toolCallId: string
-    input: unknown; startedAt: string; operationId: string
+    input: unknown; startedAt: string; operationId: string; requestedTool?: string
   }
   | {
     type: 'tool_result'; name: string; toolCallId: string; result: unknown; isError: boolean

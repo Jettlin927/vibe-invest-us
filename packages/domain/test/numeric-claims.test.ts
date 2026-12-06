@@ -81,6 +81,12 @@ test('已披露的估值敏感性区间按倍数种类核验完整上下界', ()
   assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.88至13.32倍）。', valuations), false)
   assert.equal(supportsNumericClaim('市销率约11.06倍（敏感性8.85至18.28倍）。', valuations), false)
   assert.equal(supportsNumericClaim('市销率现为8.85倍。', valuations), false)
+  const trailing = [{ ...valuations[0]!, value: { ...valuations[0]!.value, formula: 'market_cap_usd / ttm_revenue_usd' } }]
+  assert.equal(supportsNumericClaim('CY2026Q3 的 TTM 市销率11.06倍（敏感性区间8.85至13.28倍）', trailing), true)
+  assert.equal(supportsNumericClaim('CY2026Q2 的 TTM 市销率11.06倍', trailing), false)
+  assert.equal(supportsNumericClaim('TTM 市销率11.06倍（敏感性区间8.85至13.38倍）', trailing), false)
+  assert.equal(supportsNumericClaim('TTM 市销率11.06倍', valuations), false)
+  assert.equal(supportsNumericClaim('TTM 市销率8.85至13.28倍', valuations), false)
 })
 
 
