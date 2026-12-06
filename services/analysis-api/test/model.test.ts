@@ -3310,32 +3310,37 @@ test('买方 Memo 使用同一模型独立审稿并保存短编号回填后的�
 test('Memo 用完两轮取证后把最后一批结果交给无工具的主笔和反方', async () => {
   const first = { ...facts[0]!, id: 'filing:first', type: 'filing_document', value: { title: '首份资料' } }
   const second = { ...first, id: 'filing:second', value: { title: '最后一批正式申报' } }
+  const unrelated = Array.from({ length: 24 }, (_, index) => ({ ...first, id: `news:${index}`,
+    type: 'news_document', value: { summary: '无关的新闻正文'.repeat(160) } }))
   const draft = { executiveSummary: { title: 'NVDA', verdict: '暂以观察为主', direction: 'neutral' },
     coreThesis: ['正式申报需要结合价格趋势判断。'], supportingEvidence: ['D2'] }
   const review = { overallVerdict: 'revise', summary: '交易时机仍需核验', findings: [
     { id: 'C1', severity: 'high', category: 'timing_risk', challenge: '缺少确认信号',
       evidence: ['D2'], suggestedRevision: '等待承接确认' },
   ] }
-  const revision = { ...draft, criticReview: { exchanges: [
+  const revision = { criticReview: { exchanges: [
     { id: 'C1', disposition: 'accepted', response: '将承接确认纳入观察条件。' },
   ] } }
   const calls: string[] = []
   const projected: string[][] = []
-  const checkedTurn = (output: unknown) => (context: Context) => {
+  const checkedTurn = (output: unknown, focused = false) => (context: Context) => {
     projected.push(context.tools?.map(({ name }) => name) ?? [])
     if (!context.tools?.length) assert.match(JSON.stringify(context.messages), /最后一批正式申报/)
+    if (focused) assert.doesNotMatch(JSON.stringify(context.messages), /无关的新闻正文/)
     return fauxAssistantMessage(fauxText(JSON.stringify(output)))
   }
   const model = createPiModel({ fauxResponses: [
     fauxAssistantMessage(fauxToolCall('read_filing_document', { symbol: 'NVDA', filingId: 'first' }), { stopReason: 'toolUse' }),
     fauxAssistantMessage(fauxToolCall('read_filing_document', { symbol: 'NVDA', filingId: 'second' }), { stopReason: 'toolUse' }),
-    checkedTurn(draft), checkedTurn(review), checkedTurn(revision),
+    checkedTurn(draft), checkedTurn(review, true), checkedTurn(revision, true),
   ] })
   const events = []
   for await (const event of model.analyze({
     executionId: 'memo-budget-handoff', runtimeSettings: runtimeSettings(), symbol: 'NVDA', systemPrompt: '研究主笔',
     agentMode: 'flat', memo: { horizon: '1_4_weeks', focusPrompt: null, hasPosition: false },
-    knownFacts: facts, factAliases: { M1: facts[0]!.id }, fetchFinancialContext: async () => ({ facts }),
+    knownFacts: [...facts, ...unrelated],
+    factAliases: { M1: facts[0]!.id, ...Object.fromEntries(unrelated.map((fact, i) => [`N${i + 1}`, fact.id])) },
+    fetchFinancialContext: async () => ({ facts }),
     readFilingDocument: async (_symbol, id) => { calls.push(id); return { facts: [id === 'first' ? first : second] } },
   })) events.push(event)
   assert.deepEqual(calls, ['first', 'second'])
