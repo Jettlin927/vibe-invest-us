@@ -50,8 +50,10 @@ function qualifiedMeasurements(fact: FinancialFact): Measurement[] {
   if (['valuation_multiple', 'deterministic_valuation'].includes(fact.type)
     && typeof value.method === 'string' && typeof value.multiple === 'number') {
     const [low, high] = Array.isArray(value.sensitivityRange) ? value.sensitivityRange : []
+    const usesTrailingDenominator = typeof value.formula === 'string' && /\/\s*ttm_\w+/.test(value.formula)
     return [{ metric: value.method, value: value.multiple,
       period: typeof value.financialPeriod === 'string' ? value.financialPeriod : undefined,
+      scope: usesTrailingDenominator ? 'ttm' : undefined,
       ...(typeof low === 'number' && typeof high === 'number' ? { sensitivity: [low, high] } : {}) }]
   }
   return []
@@ -140,8 +142,8 @@ function rejectedNumbers(statement: string, facts: readonly FinancialFact[], sce
     })
     if (multipleRange) {
       const [, low = '', high = ''] = multipleRange
-      if (!measurements.some(({ metric: key, period: factPeriod, sensitivity }) =>
-        key === metric && (!period || factPeriod === period) && sensitivity
+      if (!measurements.some(({ metric: key, period: factPeriod, scope, sensitivity }) =>
+        key === metric && (!period || factPeriod === period) && (!ttm || scope === 'ttm') && sensitivity
         && close(sensitivity[0], parsed(low), precision(low)) && close(sensitivity[1], parsed(high), precision(high)))) {
         rejected.add(match.index)
       }

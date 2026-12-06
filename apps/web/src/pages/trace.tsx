@@ -118,10 +118,11 @@ function buildAgentFeed(actor: string, agent: {
   const events = (agent.events ?? []) as Array<Record<string, unknown>>
   for (const { call, result, durationMs } of pairToolEvents(events)) {
     const name = String(call.name ?? '工具')
+    const requestedTool = typeof call.requestedTool === 'string' ? call.requestedTool : null
     const state = toolStateOf(result)
     feed.push({
       at: String(call.startedAt ?? call.createdAt ?? ''), actor, kind: '工具',
-      text: `调用 ${name}`,
+      text: requestedTool ? `请求 ${requestedTool} · 当前阶段不可用` : `调用 ${name}`,
       tone: state.tone === 'error' ? 'error' : result ? 'ok' : 'muted',
       ...(launchToolDomain[name] ? { anchorDomain: launchToolDomain[name] } : {}),
       tool: { call, result, durationMs },
@@ -131,6 +132,18 @@ function buildAgentFeed(actor: string, agent: {
     const type = String(event.type ?? '')
     if (!type || traceFeedSkip.has(type) || type === 'tool_result' || type === 'tool_call') continue
     const at = String(event.createdAt ?? '')
+    if (type === 'memo_model_result') {
+      const phase = event.phase === 'draft' ? '主笔成稿' : event.phase === 'critic' ? '反方审稿' : '主笔修订'
+      const outcome = event.outcome === 'json' ? '已返回结构化内容'
+        : event.outcome === 'unexpected_tool' ? '模型仍请求工具'
+          : event.outcome === 'empty' ? '缺少可解析内容'
+            : event.stopReason === 'phase_timeout' ? '阶段请求超时' : '模型请求失败'
+      feed.push({ at, actor, kind: '模型',
+        text: `${phase} · 无工具 · ${outcome} · ${event.evidenceCount} 条证据`,
+        tone: event.outcome === 'json' ? 'ok' : 'warn',
+      })
+      continue
+    }
     if (type === 'compaction') {
       feed.push({
         at, actor, kind: '压缩',

@@ -46,6 +46,11 @@ export const flatResearchTools = dedupeByName([
 
 export const flatFinalizationTools = [flatSubmitAnalysisReportTool]
 
+export const memoResearchTools = flatResearchTools.filter(({ name }) => [
+  'read_filing_document', 'read_news_document', 'search_news_candidates', 'search_web_evidence',
+  'get_financial_metric_series', 'get_price_window', 'submit_analysis_report',
+].includes(name))
+
 export const conversationConditionalTools = toolRegistry.projectConversationConditional()
 export const conversationResearchTools = toolRegistry.projectConversation()
 export function conversationToolsForMessage(userMessage: string, scopeMessages: string[] = []) {

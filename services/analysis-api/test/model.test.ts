@@ -3307,6 +3307,48 @@ test('买方 Memo 使用同一模型独立审稿并保存短编号回填后的�
   assert.match(JSON.stringify(report?.criticReview), /等待成交量确认/)
 })
 
+test('Memo 用完两轮取证后把最后一批结果交给无工具的主笔和反方', async () => {
+  const first = { ...facts[0]!, id: 'filing:first', type: 'filing_document', value: { title: '首份资料' } }
+  const second = { ...first, id: 'filing:second', value: { title: '最后一批正式申报' } }
+  const draft = { executiveSummary: { title: 'NVDA', verdict: '暂以观察为主', direction: 'neutral' },
+    coreThesis: ['正式申报需要结合价格趋势判断。'], supportingEvidence: ['D2'] }
+  const review = { overallVerdict: 'revise', summary: '交易时机仍需核验', findings: [
+    { id: 'C1', severity: 'high', category: 'timing_risk', challenge: '缺少确认信号',
+      evidence: ['D2'], suggestedRevision: '等待承接确认' },
+  ] }
+  const revision = { ...draft, criticReview: { exchanges: [
+    { id: 'C1', disposition: 'accepted', response: '将承接确认纳入观察条件。' },
+  ] } }
+  const calls: string[] = []
+  const projected: string[][] = []
+  const checkedTurn = (output: unknown) => (context: Context) => {
+    projected.push(context.tools?.map(({ name }) => name) ?? [])
+    if (!context.tools?.length) assert.match(JSON.stringify(context.messages), /最后一批正式申报/)
+    return fauxAssistantMessage(fauxText(JSON.stringify(output)))
+  }
+  const model = createPiModel({ fauxResponses: [
+    fauxAssistantMessage(fauxToolCall('read_filing_document', { symbol: 'NVDA', filingId: 'first' }), { stopReason: 'toolUse' }),
+    fauxAssistantMessage(fauxToolCall('read_filing_document', { symbol: 'NVDA', filingId: 'second' }), { stopReason: 'toolUse' }),
+    checkedTurn(draft), checkedTurn(review), checkedTurn(revision),
+  ] })
+  const events = []
+  for await (const event of model.analyze({
+    executionId: 'memo-budget-handoff', runtimeSettings: runtimeSettings(), symbol: 'NVDA', systemPrompt: '研究主笔',
+    agentMode: 'flat', memo: { horizon: '1_4_weeks', focusPrompt: null, hasPosition: false },
+    knownFacts: facts, factAliases: { M1: facts[0]!.id }, fetchFinancialContext: async () => ({ facts }),
+    readFilingDocument: async (_symbol, id) => { calls.push(id); return { facts: [id === 'first' ? first : second] } },
+  })) events.push(event)
+  assert.deepEqual(calls, ['first', 'second'])
+  assert.deepEqual(projected, [[], [], []])
+  assert.deepEqual(events.flatMap((event) => event.type === 'trace' && event.entry.type === 'memo_model_result'
+    ? [[event.entry.phase, event.entry.outcome, event.entry.requestedTools]] : []),
+  [['draft', 'json', []], ['critic', 'json', []], ['revision', 'json', []]])
+  const report = events.find((event) => event.type === 'completed')?.reportVersion?.report
+  assert.deepEqual(report?.coreThesis, draft.coreThesis)
+  assert.deepEqual(report?.supportingEvidence, [second.id])
+  assert.match(JSON.stringify(report?.criticReview), /纳入观察条件/)
+})
+
 test('反复提交不支持数字的 Memo 会保存可用的降级报告', async () => {
   const technicalFact = { ...facts[0]!, type: 'technical_evidence', evidenceLevel: 'deterministic_technical',
     value: { structures: { '20d': { high: 195.86, low: 124.31 } }, drawdown: { maximum: -0.4746 } } }

@@ -25,7 +25,7 @@ import {
   acquireActiveSlot, createActiveBudget, createConcurrencyGate, raceWithAbort, type ActiveBudget,
 } from './runtime-policy.js'
 import {
-  analysisModelTools, financialSpecialistTools, flatResearchTools, newsSpecialistTools,
+  analysisModelTools, financialSpecialistTools, flatResearchTools, memoResearchTools, newsSpecialistTools,
   technicalSpecialistTools,
 } from './tools.js'
 import { toolRegistry } from './tool-registry.js'
@@ -490,6 +490,7 @@ export function createAnalysisService(options: {
     controllers.set(analysisId, controller)
     const useMemo = options.model.supportsMemo === true
     const flatMode = useMemo || runtimeSettings.agentModeFlat === 1
+    const mainResearchTools = useMemo ? memoResearchTools : flatMode ? flatResearchTools : analysisModelTools
     const job = await get(analysisId)
     if (!job || job.status !== 'running') { controllers.delete(analysisId); return }
     const wallDeadline = AbortSignal.timeout(Math.max(1, Math.ceil(remainingWallMs)))
@@ -671,6 +672,7 @@ export function createAnalysisService(options: {
       )
       if (useMemo) Object.assign(runtimeContext.content, {
         horizon, focusPrompt, contextScope: modelContext.contextScope,
+        availableTools: mainResearchTools.map(({ name, description }) => ({ name, purpose: description })),
         analysisPeriod: {
           '1_4_weeks': '一至四周，侧重事件催化、趋势和支撑阻力',
           '1_3_months': '一至三个月，侧重季度财报、预期差与估值变化',
@@ -692,7 +694,7 @@ export function createAnalysisService(options: {
       const reusableToolResults = reusableResults(
         previousRuntimes, knownFactIds, modelContext.facts,
         'main',
-        (flatMode ? flatResearchTools : analysisModelTools).map(({ name }) => name),
+        mainResearchTools.map(({ name }) => name),
         flatMode,
       )
       const specialistSessions = (await options.eventRepository.listSessions(analysisId))
@@ -839,7 +841,7 @@ export function createAnalysisService(options: {
               ?.portfolioContext ?? null,
           currentPositionSummary: portfolioContext,
           specialistStatuses,
-          availableTools: (flatMode ? flatResearchTools : analysisModelTools).filter(({ name }) => (
+          availableTools: mainResearchTools.filter(({ name }) => (
             updateReport || name !== 'submit_analysis_report'
           )).map(({ name, description }) => ({
             name, purpose: description,
@@ -1525,17 +1527,18 @@ export function createAnalysisService(options: {
     const record = await repository.research(analysisId)
     if (!record) return null
     const session = await options.eventRepository.findPrimarySession(analysisId)
-    const flatMode = session
-      ? await options.settingsRepository.getExecutionSnapshot(session.executionId)
-        .then((snapshot) => (snapshot?.values.agentModeFlat ?? 0) === 1)
-        .catch(() => false)
-      : false
-    const notStartedReason = (domain: string) => flatMode
-      ? '扁平模式：本研究不使用专项 Agent。'
-      : '主 Agent 尚未作出' + domain + '专项启动决定。'
     const trace = session
       ? (await options.eventRepository.list(session.id, 0)).map(({ payload }) => payload)
       : []
+    const flatMode = trace.some(({ type, content }) => type === 'runtime_context'
+      && (content as AnalyzeInput['runtimeContext'])?.content.agentMode === 'flat') || (session
+      ? await options.settingsRepository.getExecutionSnapshot(session.executionId)
+        .then((snapshot) => (snapshot?.values.agentModeFlat ?? 0) === 1)
+        .catch(() => false)
+      : false)
+    const notStartedReason = (domain: string) => flatMode
+      ? '扁平模式：本研究不使用专项 Agent。'
+      : '主 Agent 尚未作出' + domain + '专项启动决定。'
     const specialistSessions = (await options.eventRepository.listSessions(analysisId))
       .filter(({ isPrimary }) => !isPrimary)
     const reportVersions = await options.eventRepository.listReportVersions(analysisId)
